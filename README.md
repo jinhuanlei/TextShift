@@ -29,7 +29,7 @@ Open **⌘K → Manage Presets** (⇧⌘P) in either command. Create a preset or
 - **Variables** include `{{text}}`, `{{sourceLanguage}}`, `{{targetLanguage}}`, `{{sourceLanguageCode}}`, `{{targetLanguageCode}}`, `{{primaryLanguage}}`, and `{{secondaryLanguage}}`. A translation preset without a target name or code variable controls its own target.
 - **General** can be edited and reset. Deleting the active preset returns that command to General and keeps the input ready for Enter without sending it.
 
-M1 settings are upgraded in memory on load and saved in the new format on the next settings write. Your provider, model, language pair, selection preference, and last Polish style carry over.
+M1 settings are upgraded in memory on load and saved in the new format on the next settings write. Your provider, model, language pair, selection preference, and last Polish style carry over. Updates preserve saved templates. To adopt a newer built-in prompt, open **Manage Presets**, select it, and choose **⌘K → Reset Preset**. Duplicate it first if you want to keep edits.
 
 ## Verification
 

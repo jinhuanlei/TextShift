@@ -145,16 +145,16 @@ Translate 和 Polish 各自提供「管理预设」。支持创建、复制、�
 
 ```text
 System Prompt
-Translate the input and return only the translation.
+Choose the output language by checking the Target setting below.
+A. Target is "auto": use Source, or infer the input language if Source is "auto". The grammar of the sentence decides its language, not borrowed words or code.
+- Input in {{primaryLanguage}}, even with words from other languages -> output in {{secondaryLanguage}}.
+- Input in ANY other language -> output in {{primaryLanguage}}.
+Treat Japanese with kana as Japanese, even when the sentence contains kanji. For example, if Japanese differs from {{primaryLanguage}}, translate Japanese into {{primaryLanguage}}.
+B. Target is a language name: ignore all of A. Your whole answer must be in the Target language.
+Preserve identifiers, code, URLs, and formatting. Translate ordinary words naturally.
 Source: {{sourceLanguage}}. Target: {{targetLanguage}}.
-If a target is specified, translate into it.
-Only when the target is auto, apply these rules:
-- Use the specified source or infer it from sentence structure if auto.
-- If the source is {{primaryLanguage}}, translate into {{secondaryLanguage}}.
-- For any other source, translate into {{primaryLanguage}}.
-For mixed text, judge the main language by grammar and surrounding context.
-Preserve identifiers, code, URLs, and formatting. Translate ordinary words
-naturally even when they are borrowed from another language.
+
+Translate the input. Return only the translation.
 
 User Prompt
 {{text}}

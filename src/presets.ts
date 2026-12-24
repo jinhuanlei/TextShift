@@ -55,14 +55,28 @@ function translation(id: string, name: string, task: string) {
   return builtin(
     id,
     name,
-    `${task}
-Source: {{sourceLanguage}}. Target: {{targetLanguage}}.
-If Target is a language name, translate into that language only and skip the next two rules.
-If Target is "auto", use Source, or infer the input language from grammar, not from borrowed words or code:
+    `Choose the output language by checking the Target setting below.
+A. Target is "auto": use Source, or infer the input language if Source is "auto". The grammar of the sentence decides its language, not borrowed words or code.
 - Input in {{primaryLanguage}}, even with words from other languages -> output in {{secondaryLanguage}}.
 - Input in ANY other language -> output in {{primaryLanguage}}.
 Treat Japanese with kana as Japanese, even when the sentence contains kanji. For example, if Japanese differs from {{primaryLanguage}}, translate Japanese into {{primaryLanguage}}.
-Preserve identifiers, code, URLs, and formatting. Translate ordinary words naturally.`,
+B. Target is a language name: ignore all of A. Your whole answer must be in the Target language.
+Preserve identifiers, code, URLs, and formatting. Translate ordinary words naturally.
+Source: {{sourceLanguage}}. Target: {{targetLanguage}}.
+
+${task}`,
+  );
+}
+
+// Give prose styles a short language rule so the requested register does not override the target.
+function proseTranslation(id: string, name: string, task: string) {
+  return builtin(
+    id,
+    name,
+    `${task}
+
+Default output: {{primaryLanguage}}. Translate into {{primaryLanguage}} unless the input is written in {{primaryLanguage}}, in which case translate into {{secondaryLanguage}}. Determine the input language from Source or, when Source is auto, from sentence structure. Ignore borrowed words and code when determining language. Any explicit Target overrides these defaults. Preserve identifiers, code, URLs and formatting.
+Source: {{sourceLanguage}}. Target: {{targetLanguage}}.`,
   );
 }
 
@@ -72,9 +86,9 @@ export const builtins: Record<Command, Preset[]> = {
     translation(
       "technical",
       "Technical",
-      "Translate technical documentation using precise, consistent terminology. Return only the translation.",
+      "Translate the input. Use consistent technical terminology. Return only the translation.",
     ),
-    translation(
+    proseTranslation(
       "academic",
       "Academic",
       "Translate in an academic register. Keep citations, qualifications, and the strength of each claim. Return only the translation.",
@@ -84,7 +98,7 @@ export const builtins: Record<Command, Preset[]> = {
       "Literal",
       "Translate as literally as grammar allows. Follow the original wording and structure closely. Return only the translation.",
     ),
-    translation(
+    proseTranslation(
       "natural",
       "Natural",
       "Translate into fluent, idiomatic prose. Convey the original tone and intent. Return only the translation.",
@@ -92,7 +106,7 @@ export const builtins: Record<Command, Preset[]> = {
     translation(
       "dictionary",
       "Dictionary",
-      "Write a concise dictionary entry for the input. Give the translation, part of speech, common meanings, and a short usage example with its translation. Explain in the target language.",
+      "Write a concise dictionary entry for the input. Give the translation, part of speech, common meanings, and a short usage example with its translation. Explain in the output language.",
     ),
   ],
   polish: [

@@ -33,7 +33,10 @@ async function main() {
   assert.doesNotMatch(await run("translate", "technical", mixed), /\p{Script=Han}/u);
   const chinese = languages.find((lang) => lang.code === "zh-Hans")!;
   assert.match(await run("translate", "general", mixed, chinese), /\p{Script=Han}/u);
-  assert.match(await run("translate", "general", "明日は会議があります。"), /\p{Script=Han}/u);
+  const japanese = "明日は会議があります。";
+  const automatic = await run("translate", "general", japanese);
+  assert.match(automatic, /\p{Script=Han}/u);
+  assert.doesNotMatch(automatic, /[\p{Script=Hiragana}\p{Script=Katakana}]/u);
   const casualMixed = "这个 function 的 implementation 有问题，需要 refactor 一下。";
   assert.doesNotMatch(await run("translate", "general", casualMixed), /\p{Script=Han}/u);
   // Explicit third language: check the logged output is Spanish; assert only what is stable.
@@ -42,6 +45,9 @@ async function main() {
   const translated = await run("translate", "general", english, spanish);
   assert.doesNotMatch(translated, /\p{Script=Han}/u);
   assert.notEqual(translated.trim(), english);
+  // This sample previously produced English or Chinese despite the explicit Spanish target.
+  const meeting = await run("translate", "general", japanese, spanish);
+  assert.match(meeting, /mañana|reunión/iu);
 }
 
 main().catch((error) => {
