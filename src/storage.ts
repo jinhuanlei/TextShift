@@ -132,7 +132,7 @@ export function saveSettings(input: Settings, previous?: Provider) {
         "Service settings changed or could not be read. Reopen the command to continue.",
       );
     }
-    const { kind, base, model, protocol, apiKey, streaming, name } = settings.provider;
+    const { kind, base, model, protocol, apiKey, streaming, thinking, name } = settings.provider;
     const sameHost = old && old.kind === kind && new URL(old.base).origin === new URL(base).origin;
     const result = putService(state, {
       ...(old ? { id: old.id, revision: old.revision } : {}),
@@ -144,6 +144,7 @@ export function saveSettings(input: Settings, previous?: Provider) {
       // The stored key never follows the service to another host unless the caller supplies it.
       apiKey: apiKey ?? (sameHost ? old.apiKey : undefined),
       streaming: streaming ?? old?.streaming,
+      thinking: thinking ?? old?.thinking,
     });
     let next = updatePreferences(result.state, preferences);
     next = recordTest(

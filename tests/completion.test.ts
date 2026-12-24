@@ -7,7 +7,11 @@ import { canReplace } from "../src/selection";
 import { Session } from "../src/session";
 import { Generate } from "../src/service";
 
-const settings: Settings = { ...defaults, provider: { kind: "Ollama", base: ollamaURL, model: "local:1" } };
+// These tests follow the source text, so the user prompt is the text alone.
+const presets = structuredClone(defaults.presets);
+for (const library of Object.values(presets)) for (const preset of library.items) preset.user = "{{text}}";
+const provider = { kind: "Ollama" as const, base: ollamaURL, model: "local:1" };
+const settings: Settings = { ...defaults, presets, provider };
 const on = { autoCopy: true, saveHistory: true, historyLimit: 7 };
 
 function harness(generate: Generate, toggles: EffectSettings = on) {

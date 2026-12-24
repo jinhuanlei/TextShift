@@ -18,6 +18,7 @@ export class ServiceError extends Error {
   constructor(
     message: string,
     readonly category: ErrorCategory = "response",
+    readonly status?: number,
   ) {
     super(message);
   }
@@ -37,6 +38,36 @@ export function authHeaders(provider: Omit<Provider, "model">): Record<string, s
   }
 }
 
+// Extra request fields for the chosen thinking effort, best first. Models reject different ones,
+// so the caller moves to the next after HTTP 400 and ends with none.
+export function thinkingOptions(provider: Provider): object[] {
+  const effort = provider.thinking ?? "none";
+  if (provider.kind === "Custom" || effort === "default") return [{}];
+  // "none" means off, or as low as the model allows.
+  const off = effort === "none";
+  const steps = <T>(lowest: T) => (off ? [lowest, "low"] : [effort]);
+  switch (protocolOf(provider)) {
+    case "chat":
+      return [...steps("none").map((reasoning_effort) => ({ reasoning_effort })), {}];
+    case "responses":
+      return [...steps("none").map((value) => ({ reasoning: { effort: value } })), {}];
+    case "gemini":
+      return [
+        ...steps("minimal").map((thinkingLevel) => ({
+          generationConfig: { thinkingConfig: { thinkingLevel } },
+        })),
+        {},
+      ];
+    case "anthropic": {
+      const output_config = { effort: off ? "low" : effort };
+      const first = off
+        ? { thinking: { type: "disabled" } }
+        : { thinking: { type: "adaptive" }, output_config };
+      return [first, { output_config }, {}];
+    }
+  }
+}
+
 export function generationBody(provider: Provider, messages: Message[]) {
   const stream = provider.streaming !== false;
   const system = messages
@@ -46,13 +77,7 @@ export function generationBody(provider: Provider, messages: Message[]) {
   const input = messages.filter((m) => m.role !== "system");
   switch (protocolOf(provider)) {
     case "chat":
-      return {
-        model: provider.model,
-        messages,
-        stream,
-        // Keep short transformations responsive on local thinking models.
-        ...(provider.kind === "Ollama" ? { reasoning_effort: "none" } : {}),
-      };
+      return { model: provider.model, messages, stream };
     case "responses":
       return {
         model: provider.model,

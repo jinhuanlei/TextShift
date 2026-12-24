@@ -1,6 +1,6 @@
 # TextShift
 
-Translate and polish selected text in Raycast on macOS. This personal build supports several saved services: OpenAI, Google Gemini, Anthropic Claude, Ollama, and custom endpoints. M4 implementation and verification are in progress.
+Translate and polish selected text in Raycast on macOS. This personal build supports several saved services: OpenAI, Google Gemini, Anthropic Claude, Ollama, and custom endpoints. Version 1 translation is tuned and checked for English and Simplified Chinese only.
 
 ## Run locally
 
@@ -13,12 +13,19 @@ npm run dev
 
 1. In Raycast, search for **TextShift** and run **Polish** or **Translate**. With no saved service, the command opens **Add Service**. You can also choose **Import Configuration** there to restore a backup.
 2. Pick a type under **Service**: OpenAI, Google Gemini, Anthropic Claude, Ollama, or Custom. OpenAI, Gemini, and Claude need an **API Key**. Ollama needs no key and lists your installed models. Built-in services prefill the **Base URL** and **Protocol**. For **Custom**, enter the **Base URL** and choose a **Protocol**; if the endpoint is keyless, set **Authentication** to **None**. Then pick a **Model** or choose **Enter Model ID…**. Press **⌘R** to refresh the list.
-3. **⌘T** runs **Test Connection**, which generates one short reply and can incur charges. **Streaming Response** is on by default and is saved per service; the test uses the same mode. Choose **Save Service** (**⌘Enter**) to continue. A failed test pauses automatic generation until you retry.
+3. **⌘T** runs **Test Connection**, which generates one short reply and can incur charges. **Streaming Response** is on by default and is saved per service; the test uses the same mode. **Thinking Effort** (not shown for Custom) is saved per service and defaults to **None**, which turns thinking off or as low as the model allows. A model that rejects a level is asked again without it. Choose **Save Service** (**⌘Enter**) to continue. A failed test pauses automatic generation until you retry.
 4. A nonblank selection runs once. TextShift reads the selection through macOS Accessibility without simulating Copy or reading the clipboard. If no selection is available, the app does not expose it, or access is denied, the input stays empty. Type or paste text and press **Enter**. Editing a running request cancels it. Changing a draft never triggers generation.
 5. Choose a preset in the top-right dropdown. Each command remembers its own selection. Changing a preset reruns the last submitted text only if you have not edited it.
 6. When the result is ready, press **Enter** to replace the selected text in the original app or **⌘Enter** to copy the result. For manual input or edits that differ from the original selection, **Enter** copies the result. Both commands check the app and the selected text again before pasting. Keep the original field selected. Identical text in two fields of the same app cannot be distinguished. If verification fails, press **⌘Enter** to copy instead.
 
 Use **⌘K** for actions, including **TextShift Settings** (⇧⌘,). Turning off **Auto-load selected text** skips selection reads. Translation defaults to Simplified Chinese and English.
+
+## Install, update, and roll back
+
+- **Install:** `npm ci`, then `npm run dev` once. Raycast adds TextShift as a development extension and keeps it after you stop the command with Control-C.
+- **Update:** `git pull`, `npm ci`, `npm run build:selection`, then `npx ray build -e dist`. This replaces the installed build. Saved settings and history stay. Saved presets keep their old text until you choose **Reset Preset**.
+- **Back up first** if the settings matter: **Export Configuration** in TextShift Settings.
+- **Roll back:** check out the older commit and run the update steps without `git pull`. A build older than commit `a86b720` cannot read newer settings: it shows **Invalid settings** and changes nothing. Removing the extension in Raycast clears its settings and history.
 
 ## Services and models
 
@@ -69,7 +76,7 @@ See [the development plan](DEV_PLAN.md) for acceptance status. Raycast desktop e
 
 ## Prompt evaluation
 
-A developer tool that runs fixed synthetic cases against local Ollama with the built-in presets and default language settings. It never reads your settings, clipboard or history, and it is not part of `npm run check` or the extension bundle.
+A developer tool that runs fixed synthetic cases against local Ollama (or, with `--provider openai|gemini|claude`, a cloud service using the keys in `.env.m4.local`, which may incur charges) with the built-in presets and default language settings. It never reads your settings, clipboard or history, and it is not part of `npm run check` or the extension bundle.
 
 ```sh
 npm run eval -- --dry-run
@@ -78,6 +85,7 @@ npm run eval -- --model qwen3.5:9b --command polish --preset technical --categor
 npm run eval -- --model qwen3.5:9b --out eval-reports/baseline.json
 npm run eval -- --model qwen3.5:9b --baseline eval-reports/baseline.json
 npm run eval -- --model qwen3.5:9b --holdout
+npm run eval -- --provider gemini --model gemini-3.5-flash-lite
 ```
 
 - A live run needs `--model`. Without it, the command lists installed models and exits. `--help` and `--dry-run` work offline.

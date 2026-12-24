@@ -42,12 +42,15 @@ export const providerSchema = z.object({
     .regex(/^[\x21-\x7e]*$/, "The API key contains unsupported characters.")
     .optional(),
   streaming: z.boolean().optional(),
+  // Absent means "none". Custom services never send a thinking setting.
+  thinking: z.enum(["none", "low", "medium", "high", "default"]).optional(),
   id: z.string().optional(),
   name: z.string().optional(),
   revision: z.string().optional(),
 });
 export type Provider = z.infer<typeof providerSchema>;
 export type Protocol = NonNullable<Provider["protocol"]>;
+export type Thinking = NonNullable<Provider["thinking"]>;
 
 const defaultProtocols: Record<Provider["kind"], Protocol> = {
   Ollama: "chat",

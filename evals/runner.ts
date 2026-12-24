@@ -15,9 +15,11 @@ export const reportDir = "eval-reports";
 
 export const help = `Usage: npm run eval -- [options]
 
-Runs the synthetic prompt cases against local Ollama with the built-in presets.
+Runs the synthetic prompt cases with the built-in presets.
 
-  --model ID         Installed Ollama model. Required for a live run
+  --provider NAME    ollama (default), openai, gemini or claude. A cloud run reads .env.m4.local,
+                     sends each case to that service and may incur charges
+  --model ID         Model ID. Required for a live run
   --command NAME     polish or translate
   --category NAME    Case category
   --preset ID        Built-in preset ID
@@ -40,6 +42,7 @@ export function parseOptions(argv: string[]) {
     strict: true,
     allowPositionals: false,
     options: {
+      provider: string,
       model: string,
       command: string,
       category: string,
@@ -57,6 +60,8 @@ export function parseOptions(argv: string[]) {
   for (const [name, value] of Object.entries(values))
     if (typeof value === "string" && !value.trim()) throw new Error(`--${name} needs a value.`);
   if (values.baseline && values.compare) throw new Error("Use either --baseline or --compare.");
+  const provider = z.enum(["ollama", "openai", "gemini", "claude"]).safeParse(values.provider ?? "ollama");
+  if (!provider.success) throw new Error("--provider must be ollama, openai, gemini or claude.");
   const repeat = Number(values.repeat ?? 1);
   if (!/^\d+$/.test(values.repeat ?? "1") || !Number.isSafeInteger(repeat) || repeat < 1)
     throw new Error("--repeat must be a positive integer.");
@@ -64,6 +69,7 @@ export function parseOptions(argv: string[]) {
   if (values.review && !values.help && unused.length)
     throw new Error(`--review cannot be combined with --${unused[0]}.`);
   return {
+    provider: provider.data,
     model: values.model,
     command: values.command,
     category: values.category,
@@ -157,10 +163,9 @@ export async function modelDigest(model: string | undefined, request: typeof fet
 
 export async function runJobs(
   jobs: Job[],
-  model: string,
+  provider: Provider,
   io: { generate: Generate; grade: typeof grade; progress?: (line: string) => void },
 ) {
-  const provider: Provider = { kind: "Ollama", base: ollamaURL, model };
   const trials: Trial[] = [];
   // Sequential on purpose: parallel requests would distort local latency.
   for (const { item, preset, source, target, iteration } of jobs) {

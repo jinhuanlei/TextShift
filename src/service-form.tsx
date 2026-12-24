@@ -1,3 +1,4 @@
+import type { Thinking } from "./provider";
 import { Action, ActionPanel, Form, Icon, Keyboard } from "@raycast/api";
 import { useEffect, useRef, useState } from "react";
 import { draftDelay } from "./model-discovery";
@@ -344,6 +345,24 @@ export function ServiceForm(props: Props) {
           if (streaming !== draft.streaming) change({ ...draft, streaming });
         }}
       />
+      {draft.kind !== "Custom" && (
+        <Form.Dropdown
+          id="thinking"
+          title="Thinking Effort"
+          info="None turns thinking off, or as low as the model allows. A model that rejects a level uses its default."
+          value={draft.thinking}
+          onChange={(value) => {
+            const thinking = value as Thinking;
+            if (thinking !== draft.thinking) change({ ...draft, thinking });
+          }}
+        >
+          <Form.Dropdown.Item value="none" title="None" />
+          <Form.Dropdown.Item value="low" title="Low" />
+          <Form.Dropdown.Item value="medium" title="Medium" />
+          <Form.Dropdown.Item value="high" title="High" />
+          <Form.Dropdown.Item value="default" title="Model Default" />
+        </Form.Dropdown>
+      )}
       <Form.Separator />
       <Form.Description
         title="Test Connection"

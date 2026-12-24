@@ -1,6 +1,13 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { authHeaders, completeText, generationBody, ServiceError, streamStep } from "./protocol";
+import {
+  authHeaders,
+  completeText,
+  generationBody,
+  ServiceError,
+  streamStep,
+  thinkingOptions,
+} from "./protocol";
 import { generationURL, normalizeURL, Protocol, protocolOf, Provider, providerSchema } from "./provider";
 import { Message } from "./prompts";
 
@@ -51,6 +58,7 @@ async function httpError(response: Response) {
   return new ServiceError(
     `Service returned HTTP ${status}. Check the server and retry.`,
     status === 408 || status === 504 ? "timeout" : status >= 500 ? "server" : "response",
+    status,
   );
 }
 
@@ -312,6 +320,9 @@ export async function readStream(
   return nonEmpty(result);
 }
 
+// Which request variant each model accepted in this process.
+const acceptedThinking = new Map<string, number>();
+
 export const generate: Generate = async (input, messages, signal, update) => {
   const provider = providerSchema.parse(input);
   // shortcut: only models already checked in this process are stopped here, a preflight per request
@@ -321,16 +332,29 @@ export const generate: Generate = async (input, messages, signal, update) => {
   const protocol = protocolOf(provider);
   const streaming = provider.streaming !== false;
   const combined = AbortSignal.any([signal, AbortSignal.timeout(120000)]);
-  const response = await request(generationURL(provider), {
-    method: "POST",
-    signal: combined,
-    headers: {
-      "Content-Type": "application/json",
-      Accept: streaming ? "text/event-stream" : "application/json",
-      ...authHeaders(provider),
-    },
-    body: JSON.stringify(generationBody(provider, messages)),
-  });
+  const options = thinkingOptions(provider);
+  const target = `${protocol} ${provider.thinking} ${modelKey(provider.base, provider.model)}`;
+  const send = async (index: number): Promise<Response> => {
+    try {
+      const response = await request(generationURL(provider), {
+        method: "POST",
+        signal: combined,
+        headers: {
+          "Content-Type": "application/json",
+          Accept: streaming ? "text/event-stream" : "application/json",
+          ...authHeaders(provider),
+        },
+        body: JSON.stringify({ ...generationBody(provider, messages), ...options[index] }),
+      });
+      if (options.length > 1) acceptedThinking.set(target, index);
+      return response;
+    } catch (e) {
+      // HTTP 400 comes before any output, so sending again cannot duplicate text.
+      if (e instanceof ServiceError && e.status === 400 && index < options.length - 1) return send(index + 1);
+      throw e;
+    }
+  };
+  const response = await send(options.length > 1 ? (acceptedThinking.get(target) ?? 0) : 0);
   const eventStream = !!response.headers.get("content-type")?.includes("text/event-stream");
   if (eventStream !== streaming || !response.body) {
     await response.body?.cancel();

@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { Command, loadSettings, normalizeURL, Provider, providerSchema, Settings } from "./config";
 import { sameConnection } from "./model-list";
-import { protocolOf, Protocol } from "./provider";
+import { protocolOf, Protocol, Thinking } from "./provider";
 import { Library, librarySchema } from "./presets";
 import { ServiceError } from "./service";
 
@@ -86,6 +86,7 @@ export function fromSettings(settings: Settings): State {
         protocol: protocolOf(provider),
         ...(provider.apiKey ? { apiKey: provider.apiKey } : {}),
         streaming: provider.streaming ?? true,
+        ...(provider.thinking ? { thinking: provider.thinking } : {}),
         model: provider.model,
       },
     ],
@@ -216,6 +217,7 @@ export type ServiceInput = {
   // The complete wanted value. Leave it out for no authentication.
   apiKey?: string;
   streaming?: boolean;
+  thinking?: Thinking;
   model: string;
 };
 export type SaveOptions = {
@@ -283,6 +285,7 @@ export function saveService(state: State, input: ServiceInput, options: SaveOpti
     revision: reconnect ? randomUUID() : existing.revision,
   };
   if (!fields.apiKey) delete service.apiKey;
+  if (!fields.thinking) delete service.thinking;
   const first = !state.services.length;
   let next: State = {
     ...state,
@@ -292,17 +295,21 @@ export function saveService(state: State, input: ServiceInput, options: SaveOpti
         : [...state.services, service],
     global: options.makeDefault || first ? service.id : state.global,
   };
-  if (reconnect || existing.streaming !== service.streaming) {
+  if (reconnect || existing.streaming !== service.streaming || thinkingChanged(existing, service)) {
     next = { ...next, tests: { ...next.tests, [service.id]: {} } };
   }
   if (options.test) next = setTest(next, service, service.model, options.test);
   return { state: next, service };
 }
 
-// Late results for an edited connection or response mode are dropped.
+const thinkingChanged = (a: { thinking?: Thinking }, b: { thinking?: Thinking }) =>
+  (a.thinking ?? "none") !== (b.thinking ?? "none");
+
+// Late results for an edited connection, response mode, or thinking setting are dropped.
 export function recordTest(state: State, tested: Provider, result?: TestResult) {
   const service = boundService(state, tested);
-  if (!service || (tested.streaming ?? true) !== service.streaming) return state;
+  if (!service || (tested.streaming ?? true) !== service.streaming || thinkingChanged(tested, service))
+    return state;
   return setTest(state, service, tested.model, result);
 }
 

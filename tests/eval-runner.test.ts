@@ -36,10 +36,14 @@ const cases = [
   item("hidden", { split: "holdout" }),
 ];
 const select = (...argv: string[]) => plan(cases, parseOptions(argv));
+const local = { kind: "Ollama" as const, base: ollamaURL, model: "m" };
 const pass = () => ({ status: "pass" as const, reasons: [] });
 
 test("options are validated", () => {
   assert.equal(parseOptions([]).model, undefined);
+  assert.equal(parseOptions([]).provider, "ollama");
+  assert.equal(parseOptions(["--provider", "gemini"]).provider, "gemini");
+  assert.throws(() => parseOptions(["--provider", "custom"]), /--provider/);
   assert.equal(parseOptions(["--review", "a.json", "--out", "b.json"]).review, "a.json");
   assert.throws(() => parseOptions(["--review", "a.json", "--model", "m"]), /cannot be combined/);
   assert.equal(parseOptions(["--compare", "a.json"]).baseline, "a.json");
@@ -79,7 +83,7 @@ test("repeats keep every trial, errors do not stop the run, requests match produ
     return "done";
   };
   const jobs = select("--command", "translate", "--repeat", "3");
-  const trials = await runJobs(jobs, "m", { generate, grade: pass });
+  const trials = await runJobs(jobs, local, { generate, grade: pass });
   assert.equal(sent.length, 3);
   assert.deepEqual(
     trials.map((trial) => [trial.iteration, trial.status, trial.output]),
@@ -101,7 +105,7 @@ test("repeats keep every trial, errors do not stop the run, requests match produ
   const failing = () => {
     throw new Error("bad check");
   };
-  const [graded] = await runJobs(jobs.slice(0, 1), "m", { generate, grade: failing });
+  const [graded] = await runJobs(jobs.slice(0, 1), local, { generate, grade: failing });
   assert.equal(graded?.output, "done");
   assert.match(graded!.reasons[0]!, /Grader failed: bad check/);
 });
@@ -139,7 +143,7 @@ test("reports stay new and inside eval-reports", async (t) => {
 test("a manual verdict survives the save, edit and rebuild roundtrip", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "textshift-eval-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const trials = await runJobs(select("--preset", "technical"), "m", {
+  const trials = await runJobs(select("--preset", "technical"), local, {
     generate: async () => "done",
     grade: () => ({ status: "review", reasons: [] }),
   });

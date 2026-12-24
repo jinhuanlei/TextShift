@@ -55,7 +55,7 @@ test("Each command starts with six editable presets and rejects corrupt librarie
     assert.equal(library.items.length, 6);
     assert.ok(librarySchema.safeParse(library).success);
     for (const preset of library.items) {
-      assert.equal(preset.user, "{{text}}");
+      assert.match(preset.user, /^<text>\n\{\{text\}\}\n<\/text>\n/);
       assert.ok(preset.system.length);
       if (command === "translate") {
         assert.ok(usesLanguage(preset, "target"));

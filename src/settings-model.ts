@@ -32,7 +32,7 @@ export function formTest(state: State, id: string, model: string): FormTest {
 // Identity comes from the record the form opened with, never from the form or a fresh read, so a
 // stale edit is rejected instead of overwriting a newer one.
 export function serviceInput(provider: Provider, opened?: { id?: string; revision?: string }): ServiceInput {
-  const { kind, base, protocol, apiKey, streaming, model, name } = provider;
+  const { kind, base, protocol, apiKey, streaming, thinking, model, name } = provider;
   return {
     ...(opened?.id ? { id: opened.id, revision: opened.revision } : {}),
     name: name ?? kind,
@@ -41,6 +41,7 @@ export function serviceInput(provider: Provider, opened?: { id?: string; revisio
     protocol,
     apiKey,
     streaming,
+    thinking,
     model,
   };
 }

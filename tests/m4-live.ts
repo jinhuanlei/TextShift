@@ -1,7 +1,5 @@
-// Opt-in live checks (npm run test:m4). This is the only code that reads .env.m4.local.
-import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
-import { parseEnv } from "node:util";
+// Opt-in live checks (npm run test:m4).
+import { envFileRule, readEnvFile } from "../evals/env";
 import { discoverModels, ModelInfo, testConnection } from "../src/service";
 import {
   errorStatus,
@@ -14,16 +12,7 @@ import {
   target,
 } from "./m4-selection";
 
-const file = ".env.m4.local";
 const listLimit = 200;
-
-function readConfig() {
-  const stat = lstatSync(file);
-  if (!stat.isFile() || stat.mode & 0o077 || stat.uid !== process.getuid?.()) throw new Error("unsafe");
-  // Exits non-zero for tracked or unignored files.
-  execFileSync("git", ["check-ignore", "-q", file], { stdio: "ignore" });
-  return parseEnv(readFileSync(file, "utf8")) as Record<string, string | undefined>;
-}
 
 async function main() {
   let options;
@@ -36,11 +25,9 @@ async function main() {
   }
   let env;
   try {
-    env = readConfig();
+    env = readEnvFile();
   } catch {
-    console.log(
-      `FAIL config: ${file} must be a Git-ignored regular file that only you can read (chmod 600).`,
-    );
+    console.log(`FAIL config: ${envFileRule}`);
     process.exitCode = 1;
     return;
   }

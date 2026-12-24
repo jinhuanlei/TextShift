@@ -7,7 +7,15 @@ import {
   selectableModel,
   statusNote,
 } from "./model-list";
-import { generationURL, ollamaURL, Protocol, protocolOf, Provider, providerSchema } from "./provider";
+import {
+  generationURL,
+  ollamaURL,
+  Protocol,
+  protocolOf,
+  Provider,
+  providerSchema,
+  Thinking,
+} from "./provider";
 import type { Capability, ModelInfo } from "./service";
 
 export type Kind = Provider["kind"];
@@ -66,6 +74,7 @@ export type Draft = {
   keyOrigin?: string;
   model: string;
   streaming: boolean;
+  thinking: Thinking;
 };
 
 function origin(base: string) {
@@ -104,6 +113,7 @@ function blank(kind: Kind, names: string[]): Draft {
     apiKey: "",
     model: "",
     streaming: true,
+    thinking: "none",
   };
 }
 
@@ -121,13 +131,15 @@ export function initialDraft(existing?: Provider, names: string[] = []): Draft {
     keyOrigin: apiKey ? origin(base) : undefined,
     model,
     streaming: existing.streaming !== false,
+    thinking: existing.thinking ?? "none",
   };
 }
 
 /** Another provider starts from its preset. The previous key and model never carry over. */
 export function choosePreset(draft: Draft, kind: Kind, names: string[]): Draft {
   const next = blank(kind, names);
-  return { ...next, streaming: draft.streaming, ...(draft.named ? { name: draft.name, named: true } : {}) };
+  const { streaming, thinking } = draft;
+  return { ...next, streaming, thinking, ...(draft.named ? { name: draft.name, named: true } : {}) };
 }
 
 export function editKey(draft: Draft, apiKey: string): Draft {
@@ -156,12 +168,13 @@ export function connectionBlock(draft: Draft) {
 }
 
 export function connection(draft: Draft, existing?: Provider): Connection {
-  const { kind, base, protocol, useKey, apiKey, streaming } = draft;
+  const { kind, base, protocol, useKey, apiKey, streaming, thinking } = draft;
   return {
     kind,
     base,
     protocol,
     streaming,
+    ...(kind === "Custom" ? {} : { thinking }),
     ...(useKey && apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
     ...(existing?.id ? { id: existing.id } : {}),
     ...(existing?.revision ? { revision: existing.revision } : {}),

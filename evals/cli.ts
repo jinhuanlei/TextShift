@@ -1,7 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { ollamaURL, Provider } from "../src/provider";
 import { generate } from "../src/service";
+import { target } from "../tests/m4-selection";
 import { loadCases } from "./cases";
+import { envFileRule, readEnvFile } from "./env";
 import { grade, graderVersion } from "./graders";
 import { buildReport, formatReport, parseBaseline, Run } from "./report";
 import { help, modelDigest, parseOptions, plan, reportDir, reportPath, runJobs, writeReport } from "./runner";
@@ -12,6 +15,25 @@ const readRun = async (path: string) =>
   parseBaseline(JSON.parse(await readFile(resolve(root, path), "utf8")));
 
 const freshPath = () => `${reportDir}/${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+
+async function resolveModel(name: ReturnType<typeof parseOptions>["provider"], model?: string) {
+  if (name === "ollama") {
+    const installed = await modelDigest(model);
+    const provider: Provider = { kind: "Ollama", base: ollamaURL, model: installed.model };
+    return { provider, digest: installed.digest };
+  }
+  if (!model) throw new Error("--model is required.");
+  let env;
+  try {
+    env = readEnvFile();
+  } catch {
+    throw new Error(envFileRule);
+  }
+  const service = target(name, env);
+  if (!("provider" in service)) throw new Error("skip" in service ? service.skip : service.invalid);
+  // Cloud services publish no digest.
+  return { provider: { ...service.provider, model } as Provider, digest: "cloud" };
+}
 
 async function main() {
   const options = parseOptions(process.argv.slice(2));
@@ -35,9 +57,10 @@ async function main() {
     return;
   }
   const out = await reportPath(root, options.out ?? freshPath());
-  const { model, digest } = await modelDigest(options.model);
+  const { provider, digest } = await resolveModel(options.provider, options.model);
+  const { model } = provider;
   const createdAt = new Date().toISOString();
-  const trials = await runJobs(jobs, model, { generate, grade, progress: console.log });
+  const trials = await runJobs(jobs, provider, { generate, grade, progress: console.log });
   await save({ createdAt, model, digest, graderVersion, trials }, out);
 }
 
