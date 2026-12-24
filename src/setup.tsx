@@ -1,6 +1,7 @@
-import { Action, ActionPanel, Form, Icon, Keyboard } from "@raycast/api";
+import { Action, ActionPanel, Form, Icon, Keyboard, showToast, Toast } from "@raycast/api";
 import { useEffect, useRef, useState } from "react";
 import { defaults, normalizeURL, ollamaURL, Provider, providerSchema, Settings } from "./config";
+import { trimHistory } from "./history";
 import { describeError, listModels, ServiceError, testConnection } from "./service";
 import { saveSettings } from "./storage";
 
@@ -30,6 +31,9 @@ export function Setup({ existing, onSave, onCancel }: Props) {
   const [autoLoad, setAutoLoad] = useState(existing?.autoLoad ?? true);
   const [primary, setPrimary] = useState<string>(existing?.primary ?? defaults.primary);
   const [secondary, setSecondary] = useState<string>(existing?.secondary ?? defaults.secondary);
+  const [autoCopy, setAutoCopy] = useState(existing?.autoCopy ?? defaults.autoCopy);
+  const [saveHistory, setSaveHistory] = useState(existing?.saveHistory ?? defaults.saveHistory);
+  const [historyLimit, setHistoryLimit] = useState(String(existing?.historyLimit ?? defaults.historyLimit));
   const [error, setError] = useState("");
 
   function invalidate() {
@@ -126,6 +130,11 @@ export function Setup({ existing, onSave, onCancel }: Props) {
       setError("Enter two different language names in English.");
       return;
     }
+    const limit = Number(historyLimit.trim());
+    if (!/^\d+$/.test(historyLimit.trim()) || !Number.isSafeInteger(limit) || limit < 1) {
+      setError("Enter the history limit as a positive whole number.");
+      return;
+    }
     saving.current = true;
     const next: Settings = {
       ...(existing ?? defaults),
@@ -133,10 +142,28 @@ export function Setup({ existing, onSave, onCancel }: Props) {
       autoLoad,
       primary: primary.trim(),
       secondary: secondary.trim(),
+      autoCopy,
+      saveHistory,
+      historyLimit: limit,
       failedTest: check?.status === "failed" ? check.message : undefined,
     };
     try {
-      onSave(await saveSettings(next, existing?.provider));
+      const saved = await saveSettings(next, existing?.provider);
+      // Settings are already stored, so a trim failure must not be reported as a failed save.
+      const trimError = existing
+        ? await trimHistory(saved.historyLimit).then(
+            () => undefined,
+            (e: unknown) => (e instanceof Error ? e.message : "Save Settings again to retry."),
+          )
+        : undefined;
+      onSave(saved);
+      // Shown after onSave so it replaces the success toast.
+      if (trimError)
+        await showToast({
+          style: Toast.Style.Failure,
+          title: "Settings saved, history not trimmed",
+          message: trimError,
+        });
     } catch (e) {
       setError(
         e instanceof ServiceError
@@ -254,6 +281,28 @@ export function Setup({ existing, onSave, onCancel }: Props) {
           <Form.TextField id="primary" title="Primary Language" value={primary} onChange={setPrimary} />
           <Form.TextField id="secondary" title="Second Language" value={secondary} onChange={setSecondary} />
           <Form.Description text="Use English language names. Provider and model changes apply next time you open a command." />
+          <Form.Separator />
+          <Form.Checkbox
+            id="autoCopy"
+            title="Result"
+            label="Copy completed results automatically"
+            value={autoCopy}
+            onChange={setAutoCopy}
+          />
+          <Form.Checkbox
+            id="saveHistory"
+            title="History"
+            label="Save completed results locally"
+            value={saveHistory}
+            onChange={setSaveHistory}
+          />
+          <Form.TextField
+            id="historyLimit"
+            title="History Limit"
+            value={historyLimit}
+            onChange={setHistoryLimit}
+          />
+          <Form.Description text="Lowering the limit deletes the oldest entries. Turning history off keeps existing entries." />
         </>
       )}
       {error && <Form.Description title="Check Settings" text={error} />}

@@ -35,6 +35,9 @@ const shared = z.object({
   autoLoad: z.boolean(),
   primary: text,
   secondary: text,
+  autoCopy: z.boolean().default(true),
+  saveHistory: z.boolean().default(true),
+  historyLimit: z.number().int().positive().default(100),
 });
 const legacy = shared.extend({
   version: z.literal(1),
@@ -50,6 +53,9 @@ export const defaults = {
   autoLoad: true,
   primary: "Simplified Chinese",
   secondary: "English",
+  autoCopy: true,
+  saveHistory: true,
+  historyLimit: 100,
   presets: { translate: defaultLibrary("translate"), polish: defaultLibrary("polish") },
 } as const;
 
