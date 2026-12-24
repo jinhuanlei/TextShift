@@ -16,18 +16,22 @@ import {
   useNavigation,
 } from "@raycast/api";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { boundService, resolve, Scope, windowSettings } from "./accounts";
+import { BackupView } from "./backup-view";
 import { Command, Settings } from "./config";
 import { copyFailed, effects, onCompletion } from "./effects";
 import { HistoryView } from "./history-view";
 import { plain } from "./markdown";
+import { ModelPicker } from "./model-picker";
 import { activePreset } from "./presets";
 import { auto, directionLabel, languages, Languages, usesLanguage } from "./prompts";
 import { PresetManager } from "./preset-manager";
 import { Session } from "./session";
 import { readSelectedText } from "./native-selection";
 import { canReplace, captureSelection, replaceSelection, Selection } from "./selection";
-import { checkedGeneration, readSettings, sameProvider, updateLibrary, clearFailedTest } from "./storage";
+import { checkedGeneration, openCommand, readState, setModelDefault, updateLibrary } from "./storage";
 import { Setup } from "./setup";
+import { changedMessage, checkWindow, saveScopes } from "./window-state";
 
 const close = () => closeMainWindow({ clearRootSearch: true, popToRootType: PopToRootType.Immediate });
 const failure = (title: string) => showToast({ style: Toast.Style.Failure, title });
@@ -40,8 +44,9 @@ const readSelection = (enabled = true) =>
   );
 
 type Screen =
-  | { status: "loading" | "invalid" | "unavailable" }
-  | { status: "new"; selection: Selection }
+  | { status: "loading" }
+  | { status: "invalid" | "unavailable" | "setup"; selection: Selection }
+  | { status: "paused"; selection: Selection; message: string }
   | { status: "ready"; session: Session; selection: Selection };
 
 const openSession = (command: Command, settings: Settings, source: string) =>
@@ -50,25 +55,33 @@ const openSession = (command: Command, settings: Settings, source: string) =>
 export function TextShift({ command }: { command: Command }) {
   const [screen, setScreen] = useState<Screen>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
+  const { push, pop } = useNavigation();
+  // Read once: retries, setup and import keep the text the command was opened with.
+  const captured = useRef<Promise<Selection>>(undefined);
   useEffect(() => {
     let cancelled = false;
+    const capture = (enabled: boolean) => (captured.current ??= readSelection(enabled));
     async function open() {
       setScreen({ status: "loading" });
-      const data = await readSettings();
+      const data = await openCommand(command);
       if (cancelled) return;
-      if (data.status !== "new" && data.status !== "ready") {
-        setScreen(data);
-        return;
-      }
-      const selection = await readSelection(data.status === "new" || data.settings.autoLoad);
+      const autoLoad =
+        data.status === "ready"
+          ? data.settings.autoLoad
+          : data.status === "needs-setup"
+            ? data.state.preferences.autoLoad
+            : true;
+      const selection = autoLoad ? await capture(true) : { text: "", appPath: "" };
       if (cancelled) return;
-      if (data.status === "new") setScreen({ status: "new", selection });
-      else
+      if (data.status === "ready")
         setScreen({
           status: "ready",
           selection,
           session: openSession(command, data.settings, selection.text),
         });
+      else if (data.status === "new" || data.status === "needs-setup")
+        setScreen({ status: "setup", selection });
+      else setScreen({ status: data.status, selection });
     }
     void open();
     return () => {
@@ -77,30 +90,63 @@ export function TextShift({ command }: { command: Command }) {
   }, [command, attempt]);
 
   if (screen.status === "loading") return <Detail isLoading />;
-  if (screen.status === "new")
+  if (screen.status === "ready") return <Workspace session={screen.session} selection={screen.selection} />;
+  const { selection } = screen;
+  // Restored or repaired settings apply on the next open, so nothing is sent from here.
+  const pause = (message: string) => setScreen({ status: "paused", selection, message });
+  if (screen.status === "setup")
     return (
       <Setup
+        command={command}
         onCancel={close}
-        onSave={(settings) => {
+        onInvalidate={pause}
+        onSave={(settings) =>
           setScreen({
             status: "ready",
-            selection: screen.selection,
-            session: openSession(command, settings, screen.selection.text),
-          });
-        }}
+            selection,
+            session: openSession(command, settings, selection.text),
+          })
+        }
       />
     );
-  if (screen.status === "ready") return <Workspace session={screen.session} selection={screen.selection} />;
+  const message =
+    screen.status === "paused"
+      ? "## Paused\n\n" + plain(screen.message)
+      : screen.status === "invalid"
+        ? "## Invalid settings\n\nYour saved settings could not be validated. No changes were made."
+        : "## Unable to read settings\n\nYour settings have not been overwritten. Try again.";
   return (
     <Detail
-      markdown={
-        screen.status === "invalid"
-          ? "## Invalid settings\n\nYour saved settings could not be validated. No changes were made."
-          : "## Unable to read settings\n\nYour settings have not been overwritten. Try again."
-      }
+      markdown={selection.text ? `${message}\n\n### Original\n\n${plain(selection.text)}` : message}
       actions={
         <ActionPanel>
-          <Action title="Retry" icon={Icon.ArrowClockwise} onAction={() => setAttempt((n) => n + 1)} />
+          {screen.status !== "paused" && (
+            <Action title="Retry" icon={Icon.ArrowClockwise} onAction={() => setAttempt((n) => n + 1)} />
+          )}
+          {screen.status === "invalid" && (
+            <Action
+              title="Import Configuration"
+              icon={Icon.Download}
+              onAction={() => {
+                let open = true;
+                push(
+                  <BackupView
+                    mode="import"
+                    onCancel={pop}
+                    onRestored={() => {
+                      if (open) pop();
+                      pause("Settings restored. Reopen the command to use them.");
+                    }}
+                  />,
+                  () => {
+                    open = false;
+                  },
+                );
+              }}
+            />
+          )}
+          {selection.text && <Action.CopyToClipboard title="Copy Original" content={selection.text} />}
+          <Action title="Close" onAction={close} />
         </ActionPanel>
       }
     />
@@ -161,12 +207,11 @@ function Workspace({ session, selection }: { session: Session; selection: Select
   const { push, pop } = useNavigation();
   const view = useSyncExternalStore(session.subscribe, session.snapshot);
   const { source, status, result, settings, error } = view;
+  const locked = !!view.locked;
   const polishing = session.command === "polish";
   const title = polishing ? "Polish" : "Translate";
   const running = status === "running";
-  const [locked, setLocked] = useState(false);
   const outputBusy = useRef(false);
-  const lastFailed = useRef(settings.failedTest);
   useEffect(() => {
     const unmount = session.mount();
     return () => {
@@ -175,14 +220,18 @@ function Workspace({ session, selection }: { session: Session; selection: Select
     };
   }, [session]);
 
+  // Picks up saved changes without moving the window to another service or model.
+  async function recheck(apply = true) {
+    const checked = checkWindow(await readState(), session.snapshot().settings);
+    if (checked.status === "changed") session.lock(changedMessage);
+    else if (checked.status === "unavailable") await failure("Could not read settings");
+    else if (apply) session.applyPreferences(checked.settings);
+  }
+
+  // A failed request may mean the service changed elsewhere. Only pause, so a quick retry survives.
   useEffect(() => {
-    // A failed test can also be saved from Settings while this window stays open.
-    if (settings.failedTest) lastFailed.current = settings.failedTest;
-    if (status === "complete" && lastFailed.current) {
-      lastFailed.current = undefined;
-      void clearFailedTest(settings.provider).catch(() => failure("Could not save connection status"));
-    }
-  }, [status, settings.failedTest, settings.provider]);
+    if (status === "error") void recheck(false);
+  }, [session, status]);
 
   const library = settings.presets[session.command];
   const preset = activePreset(library);
@@ -211,23 +260,80 @@ function Workspace({ session, selection }: { session: Session; selection: Select
 
   function configure() {
     if (outputBusy.current) return;
+    const wasRunning = session.snapshot().status === "running";
     session.cancel();
+    // A callback can arrive after Escape, when popping would remove another view.
+    let open = true;
+    const leave = () => {
+      if (open) pop();
+    };
     push(
       <Setup
-        existing={session.snapshot().settings}
+        command={session.command}
+        // A paused window has no service to edit, so it opens setup the way a new command does.
+        existing={locked ? undefined : session.snapshot().settings}
+        wasRunning={wasRunning}
         onCancel={pop}
-        onSave={(next) => {
-          const changed = !sameProvider(settings.provider, next.provider);
-          setLocked(changed);
-          if (!changed) session.applyPreferences(next);
-          pop();
-          void showToast({
-            style: Toast.Style.Success,
-            title: "Settings saved",
-            message: changed ? `Reopen ${title} to use ${next.provider.model}.` : undefined,
-          });
+        onInvalidate={(message) => {
+          session.lock(message);
+          leave();
+        }}
+        onSave={() => {
+          leave();
+          void showToast({ style: Toast.Style.Success, title: "Settings saved" });
         }}
       />,
+      // Also runs on Escape, after Settings may have changed something.
+      () => {
+        open = false;
+        void recheck();
+      },
+    );
+  }
+
+  // Stays on the bound service. The stored test result belongs to the model being chosen.
+  async function switchModel(model: string) {
+    const saved = await readState();
+    if (saved.status !== "ready") throw new Error("Could not read settings.");
+    const { provider } = session.snapshot().settings;
+    const service = boundService(saved.state, provider);
+    if (!service) return session.lock(changedMessage);
+    session.changeModel(model, windowSettings(saved.state, { ...service, model }).failedTest);
+  }
+
+  async function changeModel() {
+    if (outputBusy.current) return;
+    const saved = await readState();
+    if (saved.status !== "ready") {
+      await failure("Could not read settings");
+      return;
+    }
+    const { provider } = session.snapshot().settings;
+    const service = boundService(saved.state, provider);
+    if (!service) return session.lock(changedMessage);
+    const scopes = saveScopes(saved.state, provider, session.command);
+    const resolved = resolve(saved.state, session.command);
+    const saveTo = (scope: Scope) =>
+      scopes.includes(scope)
+        ? async (model: string) => {
+            await setModelDefault(scope, provider, model);
+            await switchModel(model);
+          }
+        : undefined;
+    push(
+      <ModelPicker
+        provider={service}
+        current={provider.model}
+        defaultModel={
+          resolved.status === "ready" && resolved.service.id === service.id
+            ? resolved.provider.model
+            : service.model
+        }
+        onUseTemporarily={switchModel}
+        onSaveCommand={saveTo(session.command)}
+        onSaveGlobal={saveTo("global")}
+      />,
+      () => void recheck(),
     );
   }
 
@@ -328,6 +434,14 @@ function Workspace({ session, selection }: { session: Session; selection: Select
           onAction={session.submit}
         />
       )}
+      {!locked && (
+        <Action
+          title="Change Model"
+          icon={Icon.ComputerChip}
+          shortcut={{ modifiers: ["cmd", "shift"], key: "m" }}
+          onAction={changeModel}
+        />
+      )}
       {languageAction("target")}
       {languageAction("source")}
       {!locked && (
@@ -358,21 +472,19 @@ function Workspace({ session, selection }: { session: Session; selection: Select
           push(<HistoryView session={session} locked={locked} isBusy={() => outputBusy.current} />)
         }
       />
-      {!locked && (
-        <Action
-          title="TextShift Settings"
-          icon={Icon.Gear}
-          shortcut={{ modifiers: ["cmd", "shift"], key: "," }}
-          onAction={configure}
-        />
-      )}
+      <Action
+        title="TextShift Settings"
+        icon={Icon.Gear}
+        shortcut={{ modifiers: ["cmd", "shift"], key: "," }}
+        onAction={configure}
+      />
     </ActionPanel>
   );
 
   const heading = polishing ? "Polished Text" : "Translation";
   const body =
-    locked && !result
-      ? `Settings saved. Reopen ${title} to continue.`
+    view.locked && !result
+      ? plain(view.locked)
       : error
         ? "### Request failed\n\n" + plain(error)
         : result
@@ -385,7 +497,7 @@ function Workspace({ session, selection }: { session: Session; selection: Select
                 ? `Press **Enter** to ${title.toLowerCase()} your text.`
                 : "Type or paste text above, then press **Enter**.";
   const detail = polishing ? body : body + "\n\n---\n\n" + plain(directionLabel(settings, view.languages));
-  const model = `${settings.provider.kind} · ${settings.provider.model}`;
+  const model = `${settings.provider.name ?? settings.provider.kind} · ${settings.provider.model}`;
   return (
     <List
       navigationTitle={`TextShift · ${title}`}

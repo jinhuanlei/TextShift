@@ -1,311 +1,315 @@
-import { Action, ActionPanel, Form, Icon, Keyboard, showToast, Toast } from "@raycast/api";
-import { useEffect, useRef, useState } from "react";
-import { defaults, normalizeURL, ollamaURL, Provider, providerSchema, Settings } from "./config";
-import { trimHistory } from "./history";
-import { describeError, listModels, ServiceError, testConnection } from "./service";
-import { saveSettings } from "./storage";
+import { Action, ActionPanel, Color, Detail, Icon, Keyboard, List, useNavigation } from "@raycast/api";
+import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { listServices, resolve, State, StateResult } from "./accounts";
+import { BackupView } from "./backup-view";
+import { Command, defaults, Provider, Settings } from "./config";
+import { ServiceError } from "./service";
+import { ServiceForm } from "./service-form";
+import { FormTest, reopenMessage, serviceInput, testResult, windowOutcome } from "./settings-model";
+import {
+  CommandForm,
+  commandNames,
+  DeleteService,
+  fail,
+  GlobalDefaultForm,
+  PreferencesForm,
+  safeMessage,
+  ServiceEditor,
+} from "./settings-views";
+import { openCommand, readState, saveFirstService, saveService, setDefaultService } from "./storage";
 
 type Props = {
+  command: Command;
   existing?: Settings;
   onSave: (settings: Settings) => void;
   onCancel: () => void;
+  onInvalidate: (message: string) => void;
+  wasRunning?: boolean;
 };
 
-const manual = "manual";
-type TestState = { status: "checking" | "success" | "failed"; message: string };
+const restoredMessage = "Settings restored. Reopen the command to use them.";
+const unreadMessage = "Settings could not be read. Reopen the command to continue.";
 
-export function Setup({ existing, onSave, onCancel }: Props) {
-  const [kind, setKind] = useState<Provider["kind"]>(existing?.provider.kind ?? "Ollama");
-  const [base, setBase] = useState(existing?.provider.base ?? ollamaURL);
-  const [chosen, setChosen] = useState<string | undefined>(existing?.provider.model);
-  const [custom, setCustom] = useState("");
-  const [models, setModels] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [hint, setHint] = useState("");
-  const [refresh, setRefresh] = useState(0);
-  const [check, setCheck] = useState<TestState | undefined>(
-    existing?.failedTest ? { status: "failed", message: existing.failedTest } : undefined,
-  );
-  const testing = useRef<AbortController | null>(null);
-  const saving = useRef(false);
-  const [autoLoad, setAutoLoad] = useState(existing?.autoLoad ?? true);
-  const [primary, setPrimary] = useState<string>(existing?.primary ?? defaults.primary);
-  const [secondary, setSecondary] = useState<string>(existing?.secondary ?? defaults.secondary);
-  const [autoCopy, setAutoCopy] = useState(existing?.autoCopy ?? defaults.autoCopy);
-  const [saveHistory, setSaveHistory] = useState(existing?.saveHistory ?? defaults.saveHistory);
-  const [historyLimit, setHistoryLimit] = useState(String(existing?.historyLimit ?? defaults.historyLimit));
-  const [error, setError] = useState("");
+export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRunning }: Props) {
+  const { push, pop } = useNavigation();
+  const [saved, setSaved] = useState<StateResult>();
+  const [importing, setImporting] = useState(false);
+  const [restored, setRestored] = useState(false);
+  // Fixed by the first readable state: no window yet and no service to manage.
+  const initial = useRef<boolean | undefined>(undefined);
+  // Set once the window has been told the result, so late reloads do nothing.
+  const closed = useRef(false);
+  const window = existing ? { command, settings: existing, wasRunning } : undefined;
 
-  function invalidate() {
-    testing.current?.abort();
-    testing.current = null;
-    setCheck(undefined);
-    setError("");
-  }
-
-  function changeBase(value: string) {
-    invalidate();
-    setBase(value);
-    setChosen(undefined);
-    setCustom("");
-    setModels([]);
-    setHint("");
-  }
-
-  useEffect(() => () => testing.current?.abort(), []);
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(false);
-    try {
-      normalizeURL(base);
-    } catch {
-      return;
+  const reload = useCallback(async () => {
+    const next = await readState();
+    if (closed.current) return;
+    if (initial.current === undefined && (next.status === "new" || next.status === "ready")) {
+      initial.current = !existing && (next.status === "new" || !next.state.services.length);
     }
-    setLoading(true);
-    // Only coalesce URL edits for model discovery. Source edits never start a request.
-    const timer = setTimeout(async () => {
-      try {
-        const ids = await listModels(kind, base, controller.signal);
-        if (controller.signal.aborted) return;
-        setModels(ids);
-        setChosen((current) => current ?? ids[0]);
-        setHint(ids.length ? "" : "No models found. Enter a model ID or refresh after installing a model.");
-      } catch {
-        if (!controller.signal.aborted)
-          setHint("Could not load models. Check the address, refresh, or enter a model ID.");
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
+    setSaved(next);
+  }, [existing]);
+  useEffect(() => void reload(), [reload]);
+
+  const open = (view: ReactNode) => push(view, () => void reload());
+
+  async function finish() {
+    if (closed.current) return;
+    closed.current = true;
+    const latest = await readState();
+    if (latest.status !== "ready") {
+      if (existing) onInvalidate(unreadMessage);
+      else onCancel();
+    } else if (existing) {
+      const outcome = windowOutcome(latest.state, existing);
+      if (outcome.status === "lost") onInvalidate(reopenMessage);
+      else if (outcome.status === "changed") onSave(outcome.settings);
+      else onCancel();
+    } else if (resolve(latest.state, command).status === "ready") onInvalidate(reopenMessage);
+    else onCancel();
+  }
+
+  function restore() {
+    closed.current = true;
+    setRestored(true);
+    onInvalidate(restoredMessage);
+  }
+
+  const importBackup = () =>
+    open(
+      <BackupView
+        mode="import"
+        onRestored={() => {
+          pop();
+          restore();
+        }}
+        onCancel={pop}
+      />,
+    );
+
+  // The first service of an empty configuration, shown without any list in front of it.
+  async function addFirst(provider: Provider, test: FormTest) {
+    try {
+      const input = serviceInput(provider);
+      const options = { test: testResult(test) };
+      if (saved?.status === "new") await saveFirstService(input, defaults, options);
+      else await saveService(input, options);
+    } catch (error) {
+      throw new ServiceError(safeMessage(error));
+    }
+    if (initial.current) {
+      const opened = await openCommand(command);
+      if (opened.status === "ready") {
+        closed.current = true;
+        onSave(opened.settings);
+        return;
       }
-    }, 250);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
+    }
+    await reload();
+  }
+
+  if (restored) return <Detail markdown={restoredMessage} />;
+  if (!saved) return <Detail isLoading />;
+
+  if (saved.status === "invalid" || saved.status === "unavailable") {
+    return (
+      <Detail
+        navigationTitle="TextShift Settings"
+        markdown={
+          saved.status === "invalid"
+            ? "## Damaged settings\n\nYour saved settings could not be validated. No changes were made. Import a backup to replace them."
+            : "## Unable to read settings\n\nYour settings have not been overwritten. Try again."
+        }
+        actions={
+          <ActionPanel>
+            <Action title="Retry" icon={Icon.ArrowClockwise} onAction={reload} />
+            {saved.status === "invalid" && (
+              <Action title="Import Configuration" icon={Icon.Download} onAction={importBackup} />
+            )}
+            <Action title="Close" icon={Icon.XMarkCircle} onAction={finish} />
+          </ActionPanel>
+        }
+      />
+    );
+  }
+
+  const state = "state" in saved ? saved.state : undefined;
+  if (!state?.services.length) {
+    // Replaces the form instead of covering it, so its model loading and tests stop.
+    return importing ? (
+      <BackupView mode="import" onRestored={restore} onCancel={() => setImporting(false)} />
+    ) : (
+      <ServiceForm
+        onSave={addFirst}
+        onCancel={() => void (initial.current ? onCancel() : finish())}
+        onImport={() => setImporting(true)}
+      />
+    );
+  }
+
+  return manage(state);
+
+  function manage(state: State) {
+    const { services, damaged } = listServices(state);
+    const resolved = resolve(state, command);
+    const lost = existing && windowOutcome(state, existing).status === "lost";
+    const add = () => open(<ServiceEditor state={state} window={window} />);
+    const remove = (id: string) =>
+      open(<DeleteService state={state} serviceId={id} window={window} onDone={pop} onCancel={pop} />);
+
+    const common = (
+      <ActionPanel.Section>
+        <Action title="Add Service" icon={Icon.Plus} shortcut={Keyboard.Shortcut.Common.New} onAction={add} />
+        <Action title="Import Configuration" icon={Icon.Download} onAction={importBackup} />
+        <Action
+          title="Export Configuration"
+          icon={Icon.Upload}
+          onAction={() => open(<BackupView mode="export" onRestored={pop} onCancel={pop} />)}
+        />
+        <Action title="Close Settings" icon={Icon.XMarkCircle} onAction={finish} />
+      </ActionPanel.Section>
+    );
+
+    const setting = (title: string, value: string, icon: Icon, view: ReactNode) => (
+      <List.Item
+        key={title}
+        id={title}
+        title={title}
+        icon={icon}
+        accessories={[{ text: value }]}
+        actions={
+          <ActionPanel>
+            <Action title={`Change ${title}`} icon={icon} onAction={() => open(view)} />
+            {common}
+          </ActionPanel>
+        }
+      />
+    );
+
+    const assignment = (name: Command) => {
+      const ref = state.commands[name];
+      const result = resolve(state, name);
+      if (result.status !== "ready") return "Needs setup";
+      const use = `${result.service.name} · ${result.provider.model}`;
+      return ref.mode === "inherit" ? `Inherit: ${use}` : use;
     };
-  }, [kind, base, refresh]);
 
-  const model = chosen ? chosen : custom;
-  const options = chosen && !models.includes(chosen) ? [chosen, ...models] : models;
-
-  function validate() {
-    const parsed = providerSchema.safeParse({ kind, base, model });
-    if (!parsed.success) {
-      setError(
-        parsed.error.issues[0]?.path[0] === "base"
-          ? "Enter a valid HTTP(S) base URL without credentials or query parameters."
-          : "Select a model or enter its ID.",
-      );
-      return;
-    }
-    setError("");
-    return parsed.data;
-  }
-
-  async function test() {
-    if (testing.current || saving.current) return;
-    const provider = validate();
-    if (!provider) return;
-    const controller = new AbortController();
-    testing.current = controller;
-    setCheck({ status: "checking", message: "Waiting for the model…" });
-    try {
-      await testConnection(provider, controller.signal);
-      if (!controller.signal.aborted)
-        setCheck({ status: "success", message: `Connected to ${kind} · ${provider.model}` });
-    } catch (e) {
-      if (!controller.signal.aborted) setCheck({ status: "failed", message: describeError(e) });
-    } finally {
-      if (testing.current === controller) testing.current = null;
-    }
-  }
-
-  async function save() {
-    if (saving.current || testing.current) return;
-    const provider = validate();
-    if (!provider) return;
-    if (
-      !primary.trim() ||
-      !secondary.trim() ||
-      primary.trim().toLowerCase() === secondary.trim().toLowerCase()
-    ) {
-      setError("Enter two different language names in English.");
-      return;
-    }
-    const limit = Number(historyLimit.trim());
-    if (!/^\d+$/.test(historyLimit.trim()) || !Number.isSafeInteger(limit) || limit < 1) {
-      setError("Enter the history limit as a positive whole number.");
-      return;
-    }
-    saving.current = true;
-    const next: Settings = {
-      ...(existing ?? defaults),
-      provider,
-      autoLoad,
-      primary: primary.trim(),
-      secondary: secondary.trim(),
-      autoCopy,
-      saveHistory,
-      historyLimit: limit,
-      failedTest: check?.status === "failed" ? check.message : undefined,
-    };
-    try {
-      const saved = await saveSettings(next, existing?.provider);
-      // Settings are already stored, so a trim failure must not be reported as a failed save.
-      const trimError = existing
-        ? await trimHistory(saved.historyLimit).then(
-            () => undefined,
-            (e: unknown) => (e instanceof Error ? e.message : "Save Settings again to retry."),
-          )
-        : undefined;
-      onSave(saved);
-      // Shown after onSave so it replaces the success toast.
-      if (trimError)
-        await showToast({
-          style: Toast.Style.Failure,
-          title: "Settings saved, history not trimmed",
-          message: trimError,
-        });
-    } catch (e) {
-      setError(
-        e instanceof ServiceError
-          ? e.message
-          : "Could not save settings. Your input is still here. Try again.",
-      );
-    } finally {
-      saving.current = false;
-    }
-  }
-
-  return (
-    <Form
-      navigationTitle={existing ? "TextShift Settings" : "Add Provider"}
-      isLoading={loading || check?.status === "checking"}
-      actions={
-        <ActionPanel>
-          {check?.status === "checking" ? (
-            <Action title="Cancel Test" icon={Icon.Stop} onAction={invalidate} />
-          ) : (
-            <Action.SubmitForm title={existing ? "Save Settings" : "Save and Continue"} onSubmit={save} />
-          )}
-          <Action
-            title="Refresh Models"
-            icon={Icon.ArrowClockwise}
-            shortcut={Keyboard.Shortcut.Common.Refresh}
-            onAction={() => setRefresh((n) => n + 1)}
-          />
-          {check?.status !== "checking" && (
-            <Action
-              title="Test Connection"
-              icon={Icon.Bolt}
-              shortcut={{ modifiers: ["cmd"], key: "t" }}
-              onAction={test}
+    return (
+      <List navigationTitle="TextShift Settings" searchBarPlaceholder="Search settings…">
+        {(lost || resolved.status !== "ready") && (
+          <List.Section title="Attention">
+            <List.Item
+              id="attention"
+              icon={{ source: Icon.Warning, tintColor: Color.Orange }}
+              title={
+                lost
+                  ? "This window's service changed or was removed"
+                  : `${commandNames[command]} needs a service`
+              }
+              subtitle={lost ? "Close settings and reopen the command" : "Assign one below"}
+              actions={<ActionPanel>{common}</ActionPanel>}
             />
+          </List.Section>
+        )}
+        <List.Section title="Services">
+          {services.map((service) => (
+            <List.Item
+              key={service.id}
+              id={service.id}
+              icon={Icon.Network}
+              title={service.name}
+              subtitle={service.model}
+              accessories={[
+                ...(state.global === service.id ? [{ tag: "Default" }] : []),
+                ...(state.tests[service.id]?.[service.model]?.status === "failed"
+                  ? [{ tag: { value: "Test failed", color: Color.Red } }]
+                  : []),
+              ]}
+              actions={
+                <ActionPanel>
+                  <Action
+                    title="Edit Service"
+                    icon={Icon.Pencil}
+                    onAction={() => open(<ServiceEditor state={state} service={service} window={window} />)}
+                  />
+                  <Action
+                    title="Set as Global Default"
+                    icon={Icon.Star}
+                    onAction={() =>
+                      void setDefaultService(service.id).then(reload, (error) =>
+                        fail("Could not set the default", error),
+                      )
+                    }
+                  />
+                  <Action
+                    title="Delete Service"
+                    icon={Icon.Trash}
+                    style={Action.Style.Destructive}
+                    shortcut={Keyboard.Shortcut.Common.Remove}
+                    onAction={() => remove(service.id)}
+                  />
+                  {common}
+                </ActionPanel>
+              }
+            />
+          ))}
+          {damaged.map((record, index) => (
+            <List.Item
+              key={record.id ?? index}
+              id={record.id ?? `damaged-${index}`}
+              icon={{ source: Icon.Warning, tintColor: Color.Red }}
+              title={record.name ?? "Unnamed service"}
+              subtitle={record.id ? "Damaged: repair or delete" : "Damaged: import a backup to replace it"}
+              actions={
+                <ActionPanel>
+                  {record.id && (
+                    <>
+                      <Action
+                        title="Repair Service"
+                        icon={Icon.Hammer}
+                        onAction={() =>
+                          open(<ServiceEditor state={state} repairId={record.id} window={window} />)
+                        }
+                      />
+                      <Action
+                        title="Delete Service"
+                        icon={Icon.Trash}
+                        style={Action.Style.Destructive}
+                        onAction={() => remove(record.id!)}
+                      />
+                    </>
+                  )}
+                  {common}
+                </ActionPanel>
+              }
+            />
+          ))}
+        </List.Section>
+        <List.Section title="Defaults">
+          {setting(
+            "Global Default",
+            services.find((s) => s.id === state.global)?.name ?? "Needs setup",
+            Icon.Star,
+            <GlobalDefaultForm state={state} />,
           )}
-          <Action title="Cancel" onAction={onCancel} />
-        </ActionPanel>
-      }
-    >
-      <Form.Dropdown
-        id="kind"
-        title="Provider"
-        value={kind}
-        onChange={(v) => {
-          if (v === kind) return;
-          setKind(v === "Ollama" ? "Ollama" : "Custom");
-          changeBase(v === "Ollama" ? ollamaURL : "");
-        }}
-      >
-        <Form.Dropdown.Item value="Ollama" title="Ollama" icon={Icon.Desktop} />
-        <Form.Dropdown.Item value="Custom" title="Custom · Chat Completions" icon={Icon.Network} />
-      </Form.Dropdown>
-      <Form.TextField
-        id="base"
-        title="Base URL"
-        value={base}
-        onChange={(value) => {
-          if (value !== base) changeBase(value);
-        }}
-        placeholder="http://localhost:8080/v1"
-        info="Use a Chat Completions endpoint that works without an API key."
-      />
-      <Form.Dropdown
-        id="model"
-        title="Model"
-        value={chosen ? "id:" + chosen : manual}
-        onChange={(v) => {
-          const next = v === manual ? "" : v.slice(3);
-          if (next !== chosen) {
-            invalidate();
-            setChosen(next);
-          }
-        }}
-      >
-        {options.map((id) => (
-          <Form.Dropdown.Item key={id} value={"id:" + id} title={id} />
-        ))}
-        <Form.Dropdown.Item value={manual} title="Enter Model ID…" icon={Icon.Pencil} />
-      </Form.Dropdown>
-      {!chosen && (!loading || chosen === "") && (
-        <Form.TextField
-          id="custom"
-          title="Model ID"
-          placeholder="team/model:latest"
-          value={custom}
-          onChange={(v) => {
-            invalidate();
-            setChosen("");
-            setCustom(v);
-          }}
-        />
-      )}
-      {hint && <Form.Description text={hint} />}
-      <Form.Description
-        title="Test Connection"
-        text="⌘T sends a short test message and may incur usage. ⌘R refreshes models."
-      />
-      {check && (
-        <Form.Description
-          title={check.status === "failed" ? "Test Failed" : "Connection"}
-          text={check.message}
-        />
-      )}
-      {existing && (
-        <>
-          <Form.Separator />
-          <Form.Checkbox
-            id="autoLoad"
-            title="Input"
-            label="Auto-load selected text"
-            value={autoLoad}
-            onChange={setAutoLoad}
-          />
-          <Form.TextField id="primary" title="Primary Language" value={primary} onChange={setPrimary} />
-          <Form.TextField id="secondary" title="Second Language" value={secondary} onChange={setSecondary} />
-          <Form.Description text="Use English language names. Provider and model changes apply next time you open a command." />
-          <Form.Separator />
-          <Form.Checkbox
-            id="autoCopy"
-            title="Result"
-            label="Copy completed results automatically"
-            value={autoCopy}
-            onChange={setAutoCopy}
-          />
-          <Form.Checkbox
-            id="saveHistory"
-            title="History"
-            label="Save completed results locally"
-            value={saveHistory}
-            onChange={setSaveHistory}
-          />
-          <Form.TextField
-            id="historyLimit"
-            title="History Limit"
-            value={historyLimit}
-            onChange={setHistoryLimit}
-          />
-          <Form.Description text="Lowering the limit deletes the oldest entries. Turning history off keeps existing entries." />
-        </>
-      )}
-      {error && <Form.Description title="Check Settings" text={error} />}
-    </Form>
-  );
+          {(["translate", "polish"] as const).map((name) =>
+            setting(
+              `${commandNames[name]} Service`,
+              assignment(name),
+              Icon.Switch,
+              <CommandForm state={state} command={name} />,
+            ),
+          )}
+        </List.Section>
+        <List.Section title="General">
+          {setting(
+            "Preferences",
+            `${state.preferences.primary} ⇄ ${state.preferences.secondary}`,
+            Icon.Gear,
+            <PreferencesForm state={state} />,
+          )}
+        </List.Section>
+      </List>
+    );
+  }
 }

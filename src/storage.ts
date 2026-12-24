@@ -1,5 +1,5 @@
 // Raycast persistence: the whole configuration is one value in encrypted LocalStorage.
-import { LocalStorage } from "@raycast/api";
+import { environment, LocalStorage } from "@raycast/api";
 import {
   boundService,
   deleteService as removeService,
@@ -30,6 +30,7 @@ import { Command, LoadResult, Provider, Settings, settingsSchema } from "./confi
 import { cachedModelStatus, clearModelCache } from "./model-cache";
 import { Library } from "./presets";
 import { Generate, generate, ServiceError } from "./service";
+import { withSettingsLock } from "./settings-lock";
 
 const key = "textshift.settings";
 const unreadable = "Could not read saved settings. Nothing was changed. Try again.";
@@ -47,17 +48,22 @@ async function ready() {
 // Requests in this command runtime, so a settings change can stop the ones it invalidates.
 const active = new Set<{ provider: Provider; controller: AbortController }>();
 
-// Writes run one at a time and re-read first. This orders one runtime only: Translate and Polish
-// running together can still overwrite each other between a read and a write.
+// Writes run one at a time and re-read first. The queue orders this runtime and the file lock
+// orders it against the other command's runtime.
 let pending: Promise<unknown> = Promise.resolve();
 function commit<T>(build: () => Promise<{ state: State; value: T }>) {
-  const next = pending.then(async () => {
+  const write = async () => {
     const { state, value } = await build();
     await LocalStorage.setItem(key, JSON.stringify(state));
     for (const request of active) {
       if (!boundService(state, request.provider)) request.controller.abort();
     }
     return value;
+  };
+  const next = pending.then(() => {
+    // Raycast always provides supportPath. Only offline test stubs omit it.
+    const directory = environment?.supportPath;
+    return directory ? withSettingsLock(directory, write) : write();
   });
   pending = next.catch(() => {});
   return next;
@@ -257,11 +263,36 @@ export async function importBackup(text: string) {
   return next;
 }
 
+// The other command's runtime cannot reach `active`, so a running request rechecks storage.
+// A failed read is retried on the next tick; the final validation still applies.
+function watch(provider: Provider, controller: AbortController) {
+  let timer: NodeJS.Timeout;
+  let stopped = false;
+  const schedule = () => {
+    timer = setTimeout(async () => {
+      const saved = await readState();
+      if (stopped) return;
+      if (
+        saved.status !== "unavailable" &&
+        !(saved.status === "ready" && boundService(saved.state, provider))
+      ) {
+        controller.abort();
+      } else schedule();
+    }, 500);
+  };
+  schedule();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
 const changed = () => new ServiceError("Service settings changed. Reopen the command to continue.");
 
 export const checkedGeneration: Generate = async (provider, messages, signal, update) => {
   const request = { provider, controller: new AbortController() };
   active.add(request);
+  let unwatch: (() => void) | undefined;
   try {
     // A change that is still being written must be visible to this check.
     await pending;
@@ -281,17 +312,19 @@ export const checkedGeneration: Generate = async (provider, messages, signal, up
     signal.throwIfAborted();
     request.controller.signal.throwIfAborted();
     const combined = AbortSignal.any([signal, request.controller.signal]);
+    unwatch = watch(provider, request.controller);
     // Connection fields and the key come from storage, never from the window's snapshot.
     const result = await generate({ ...service, model: provider.model }, messages, combined, (value) => {
       if (!request.controller.signal.aborted) update(value);
     });
-    // The other command's runtime cannot abort this request, so verify again before returning.
+    // The periodic recheck may not have run since the last change, so verify again before returning.
     requireBound(await ready(), provider);
     if (request.controller.signal.aborted) throw changed();
     return result;
   } catch (error) {
     throw request.controller.signal.aborted ? changed() : error;
   } finally {
+    unwatch?.();
     active.delete(request);
   }
 };

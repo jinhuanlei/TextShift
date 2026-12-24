@@ -171,6 +171,48 @@ function readPage(kind: Provider["kind"], protocol: Protocol, json: unknown): Pa
   };
 }
 
+// Ollama's native API sits beside the OpenAI compatible /v1 prefix.
+const ollamaRoot = (base: string) => base.replace(/\/v1$/, "");
+
+const showPage = z.object({ capabilities: z.array(z.string()).min(1) });
+// Server and model pairs confirmed unable to generate, for this process only. Holds no credentials.
+const nonCompletion = new Set<string>();
+const modelKey = (base: string, model: string) => ollamaRoot(base) + "\n" + model;
+
+export type Capability = NonNullable<ModelInfo["capability"]>;
+
+/**
+ * Asks Ollama about one selected model. Anything uncertain, including an older server, is "unknown".
+ * Only a caller abort rejects.
+ */
+export async function ollamaCapability(input: Provider, signal: AbortSignal): Promise<Capability> {
+  const parsed = providerSchema.safeParse(input);
+  if (!parsed.success || parsed.data.kind !== "Ollama") return "unknown";
+  const provider = parsed.data;
+  const combined = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+  const key = modelKey(provider.base, provider.model);
+  try {
+    const response = await request(ollamaRoot(provider.base) + "/api/show", {
+      method: "POST",
+      signal: combined,
+      headers: { "Content-Type": "application/json", ...authHeaders(provider) },
+      body: JSON.stringify({ model: provider.model }),
+    });
+    const { capabilities } = showPage.parse(await readJSON(response, combined));
+    if (capabilities.includes("completion")) {
+      nonCompletion.delete(key);
+      return "text";
+    }
+    nonCompletion.add(key);
+    return "unsupported";
+  } catch {
+    signal.throwIfAborted();
+    // The latest answer wins, so an older refusal does not outlive it.
+    nonCompletion.delete(key);
+    return "unknown";
+  }
+}
+
 // Returns the complete list or throws. A partial list is never returned.
 export async function discoverModels(
   input: Omit<Provider, "model">,
@@ -180,7 +222,7 @@ export async function discoverModels(
   const protocol = protocolOf(provider);
   const ollama = provider.kind === "Ollama";
   const headers = authHeaders(provider);
-  const url = new URL(ollama ? provider.base.replace(/\/v1$/, "") + "/api/tags" : provider.base + "/models");
+  const url = new URL(ollama ? ollamaRoot(provider.base) + "/api/tags" : provider.base + "/models");
   if (!ollama && protocol === "gemini") url.searchParams.set("pageSize", "1000");
   if (!ollama && protocol === "anthropic") {
     url.searchParams.set("limit", "1000");
@@ -272,6 +314,10 @@ export async function readStream(
 
 export const generate: Generate = async (input, messages, signal, update) => {
   const provider = providerSchema.parse(input);
+  // shortcut: only models already checked in this process are stopped here, a preflight per request
+  // is the upgrade if unchecked embedding models reach translation in practice.
+  if (provider.kind === "Ollama" && nonCompletion.has(modelKey(provider.base, provider.model)))
+    throw new ServiceError("This model cannot generate text. Choose another model.", "model");
   const protocol = protocolOf(provider);
   const streaming = provider.streaming !== false;
   const combined = AbortSignal.any([signal, AbortSignal.timeout(120000)]);

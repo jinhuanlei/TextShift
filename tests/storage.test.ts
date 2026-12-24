@@ -1,6 +1,10 @@
-import test, { before } from "node:test";
+import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import Module from "node:module";
+import Module, { createRequire } from "node:module";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { defaults, ollamaURL, Settings } from "../src/config";
 
 let stored: string | undefined;
@@ -8,9 +12,15 @@ let gate = Promise.resolve();
 let failWrites = false;
 const cache = new Map<string, string>();
 let cacheRead = async () => {};
+let reads = 0;
+const supportPath = mkdtempSync(join(tmpdir(), "textshift-storage-"));
+after(() => rmSync(supportPath, { recursive: true, force: true }));
 const LocalStorage = {
   getItem: async (key: string) => {
-    if (key === "textshift.settings") return stored;
+    if (key === "textshift.settings") {
+      reads++;
+      return stored;
+    }
     await cacheRead();
     return cache.get(key);
   },
@@ -23,14 +33,20 @@ const LocalStorage = {
   allItems: async () => ({}),
 };
 // Limit the Raycast stub to the storage import, even if the import fails.
+// Two module instances stand for the Translate and Polish runtimes.
 let storage: typeof import("../src/storage");
+let other: typeof import("../src/storage");
 before(async () => {
   const loader = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
   const load = loader._load;
   loader._load = (request, ...rest) =>
-    request === "@raycast/api" ? { LocalStorage } : load(request, ...rest);
+    request === "@raycast/api" ? { LocalStorage, environment: { supportPath } } : load(request, ...rest);
   try {
     storage = await import("../src/storage");
+    const require = createRequire(__filename);
+    delete require.cache[require.resolve("../src/storage")];
+    other = require("../src/storage");
+    assert.notEqual(other.savePreferences, storage.savePreferences);
   } finally {
     loader._load = load;
   }
@@ -204,5 +220,110 @@ test("Cached retired or unsupported models send nothing, and a change during the
   } finally {
     globalThis.fetch = fetch;
     cacheRead = async () => {};
+  }
+});
+
+// Holds the first runtime's write open after its read, then starts a write in the second one.
+async function overlap(first: () => Promise<unknown>, second: () => Promise<unknown>) {
+  let release = () => {};
+  gate = new Promise((resolve) => (release = resolve));
+  const a = first();
+  await sleep(30);
+  const b = second();
+  await sleep(30);
+  release();
+  await Promise.all([a, b]);
+}
+
+async function twoServices() {
+  stored = undefined;
+  const first = await storage.saveFirstService(
+    { name: "First", kind: "Custom", base: "http://first.test/v1", model: "m", apiKey: "sk-first" },
+    defaults,
+  );
+  const second = await storage.saveService({
+    name: "Second",
+    kind: "Custom",
+    base: "http://second.test/v1",
+    model: "m",
+  });
+  return { first, second };
+}
+
+test("Writes from two runtimes keep both changes", async () => {
+  await twoServices();
+  await overlap(
+    () => storage.savePreferences({ autoCopy: false }),
+    () => other.savePreferences({ saveHistory: false }),
+  );
+  const preferences = await storage.readPreferences();
+  assert.equal(preferences.autoCopy, false);
+  assert.equal(preferences.saveHistory, false);
+});
+
+test("A write from the other runtime cannot restore a deleted key", async () => {
+  const { first } = await twoServices();
+  const { deletionImpact } = await import("../src/accounts");
+  const state = await storage.readState();
+  assert.ok(state.status === "ready");
+  if (state.status !== "ready") return;
+  const impact = deletionImpact(state.state, first.id, { action: "clear" });
+  await overlap(
+    () => storage.deleteService(impact),
+    () => other.savePreferences({ autoCopy: false }),
+  );
+  assert.ok(!stored?.includes("sk-first"));
+  assert.equal((await storage.readPreferences()).autoCopy, false);
+});
+
+test("A failed write releases the lock for the other runtime", async () => {
+  await twoServices();
+  failWrites = true;
+  await assert.rejects(storage.savePreferences({ autoCopy: false }), /disk full/);
+  failWrites = false;
+  await other.savePreferences({ saveHistory: false });
+  assert.equal((await storage.readPreferences()).saveHistory, false);
+});
+
+test("A change in the other runtime aborts a running request, and rechecks stop afterwards", async () => {
+  const { first } = await twoServices();
+  const window = await open();
+  const fetch = globalThis.fetch;
+  let calls = 0;
+  let started = () => {};
+  let reply: (() => Response) | undefined;
+  globalThis.fetch = async (_url, init) => {
+    calls++;
+    started();
+    if (reply) return reply();
+    return new Promise<Response>((_resolve, reject) =>
+      init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)),
+    );
+  };
+  const send = () =>
+    storage.checkedGeneration(window.provider, messages, AbortSignal.timeout(5000), () => {});
+  const idle = async () => {
+    const before = reads;
+    await sleep(700);
+    assert.equal(reads, before);
+  };
+  try {
+    reply = () =>
+      new Response('data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\n', {
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    assert.equal(await send(), "OK");
+    await idle();
+
+    reply = undefined;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    const rejected = assert.rejects(send(), /Reopen the command/);
+    await running;
+    await other.saveService({ ...first, apiKey: "sk-new" });
+    await rejected;
+    assert.equal(calls, 2);
+    await idle();
+  } finally {
+    globalThis.fetch = fetch;
   }
 });

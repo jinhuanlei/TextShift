@@ -1,17 +1,37 @@
 import { Clipboard, showToast, Toast } from "@raycast/api";
-import { Completion, createEffects, EffectSettings } from "./completion";
+import { Completion, createEffects } from "./completion";
+import type { Settings } from "./config";
 import { appendHistory } from "./history";
-import { readSettings } from "./storage";
+import { recordRecentModel } from "./model-cache";
+import { clearFailedTest, readPreferences } from "./storage";
 
-export const effects = createEffects({
-  read: async () => {
-    const saved = await readSettings();
-    if (saved.status !== "ready") throw new Error("Could not read settings.");
-    return saved.settings;
-  },
+const actions = createEffects({
+  read: readPreferences,
   copy: (text) => Clipboard.copy(text),
   append: appendHistory,
 });
+
+// Model bookkeeping in flight, so closing the window does not cut it off.
+let recording: Promise<unknown> = Promise.resolve();
+
+export const effects = {
+  ...actions,
+  settled: () => Promise.all([actions.settled(), recording]).then(() => {}),
+};
+
+// Resolves false when a recovered connection status could not be saved.
+function recordModel({ provider, failedTest }: Settings) {
+  const recent = (async () => recordRecentModel(provider, provider.model))().catch(() => {});
+  const cleared = failedTest
+    ? (async () => clearFailedTest(provider))().then(
+        () => true,
+        () => false,
+      )
+    : Promise.resolve(true);
+  const done = Promise.all([recent, cleared]).then(([, saved]) => saved);
+  recording = Promise.all([recording, done]);
+  return done;
+}
 
 // The retry only writes the clipboard. It never generates again.
 export function copyFailed(
@@ -42,8 +62,9 @@ export function copyFailed(
   });
 }
 
-export function onCompletion(entry: Completion, settings: EffectSettings, isCurrent: () => boolean) {
-  void effects.complete(entry, settings, isCurrent).then((failed) => {
+export function onCompletion(entry: Completion, settings: Settings, isCurrent: () => boolean) {
+  const recorded = recordModel(settings);
+  void Promise.all([effects.complete(entry, settings, isCurrent), recorded]).then(([failed, statusSaved]) => {
     // Nothing to report once the result is gone, including after the window closed.
     if (!isCurrent()) return;
     if (failed.settingsFailed)
@@ -56,6 +77,7 @@ export function onCompletion(entry: Completion, settings: EffectSettings, isCurr
     // Raycast shows one toast at a time, so keep the copy retry when both effects fail.
     const unsaved = failed.historyFailed ? "History was not saved" : undefined;
     if (failed.copyFailed) return copyFailed(entry.result, isCurrent, "Automatic copy failed", unsaved);
-    if (unsaved) return showToast({ style: Toast.Style.Failure, title: unsaved });
+    const problem = unsaved ?? (statusSaved ? undefined : "Could not save connection status");
+    if (problem) return showToast({ style: Toast.Style.Failure, title: problem });
   });
 }

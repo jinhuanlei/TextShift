@@ -1,6 +1,6 @@
 # TextShift
 
-Translate and polish selected text in Raycast on macOS. This personal M3 build uses one Ollama or keyless Chat Completions endpoint at a time.
+Translate and polish selected text in Raycast on macOS. This personal build supports several saved services: OpenAI, Google Gemini, Anthropic Claude, Ollama, and custom endpoints. M4 implementation and verification are in progress.
 
 ## Run locally
 
@@ -11,14 +11,28 @@ npm ci
 npm run dev
 ```
 
-1. In Raycast, search for **TextShift** and run **Polish** or **Translate**. Both commands open **Add Provider** on first use.
-2. Pick **Ollama** and select an installed model. For a keyless compatible endpoint, choose **Custom**, enter its base URL, and pick or enter a model ID. Press **⌘R** to refresh the list.
-3. **⌘T** runs **Test Connection** with a short fixed message. This can incur usage. Press **⌘Enter** to save and continue. A failed test pauses automatic generation until you retry.
+1. In Raycast, search for **TextShift** and run **Polish** or **Translate**. With no saved service, the command opens **Add Service**. You can also choose **Import Configuration** there to restore a backup.
+2. Pick a type under **Service**: OpenAI, Google Gemini, Anthropic Claude, Ollama, or Custom. OpenAI, Gemini, and Claude need an **API Key**. Ollama needs no key and lists your installed models. Built-in services prefill the **Base URL** and **Protocol**. For **Custom**, enter the **Base URL** and choose a **Protocol**; if the endpoint is keyless, set **Authentication** to **None**. Then pick a **Model** or choose **Enter Model ID…**. Press **⌘R** to refresh the list.
+3. **⌘T** runs **Test Connection**, which generates one short reply and can incur charges. **Streaming Response** is on by default and is saved per service; the test uses the same mode. Choose **Save Service** (**⌘Enter**) to continue. A failed test pauses automatic generation until you retry.
 4. A nonblank selection runs once. TextShift reads the selection through macOS Accessibility without simulating Copy or reading the clipboard. If no selection is available, the app does not expose it, or access is denied, the input stays empty. Type or paste text and press **Enter**. Editing a running request cancels it. Changing a draft never triggers generation.
 5. Choose a preset in the top-right dropdown. Each command remembers its own selection. Changing a preset reruns the last submitted text only if you have not edited it.
 6. When the result is ready, press **Enter** to replace the selected text in the original app or **⌘Enter** to copy the result. For manual input or edits that differ from the original selection, **Enter** copies the result. Both commands check the app and the selected text again before pasting. Keep the original field selected. Identical text in two fields of the same app cannot be distinguished. If verification fails, press **⌘Enter** to copy instead.
 
-Use **⌘K** for actions, including **TextShift Settings**. Change the endpoint or model in settings and reopen the command. The working view cannot switch providers. Turning off **Auto-load selected text** skips selection reads. Translation defaults to Simplified Chinese and English.
+Use **⌘K** for actions, including **TextShift Settings** (⇧⌘,). Turning off **Auto-load selected text** skips selection reads. Translation defaults to Simplified Chinese and English.
+
+## Services and models
+
+- **Several services:** use **Add Service** in TextShift Settings. Each keeps its own name, key, and model, so two accounts of one provider can coexist. API keys are kept in Raycast's encrypted local storage.
+- **Keys and hosts:** if you change the Base URL to another scheme, host, or port while a key is filled in, nothing is sent to it until you tick **Host Changed**. Switching the **Service** type clears the key and model.
+- **Defaults:** the first service becomes the **Global Default**. Both commands inherit it unless you assign a service, and optionally a model, under **Translate Service** or **Polish Service**. Changes apply the next time you open a command.
+- **Change Model** (⇧⌘M) in a command window lists models of that window's service only. It cannot switch services or accounts. Submitted text runs again; a draft waits for **Enter**. Choose **Use in This Window**, **Save for This Command** (pins this service and model, so the command stops inheriting), or **Save as Global Default** (changes this service's default model). A save option appears only while that default still uses this service.
+- **Delete Service:** choose **Clear (needs setup)** or **Replace with** another service, review **Impact**, and confirm. A cleared command stays unassigned until you pick a service for it. An open window on the deleted service keeps its text, stops sending, and never moves to the replacement.
+
+## Backup and restore
+
+In TextShift Settings, open **⌘K → Export Configuration** and choose a destination folder. The backup is **unencrypted plain-text JSON with your full API keys**. Keep it out of shared or synced folders. It holds services, defaults, presets, and preferences, but not history. Files over 5 MB can be neither exported nor imported.
+
+To restore, choose **Import Configuration**, pick the file, **Preview Backup** (keys are masked), then **Replace Settings** and confirm. This replaces all services, keys, presets, and preferences. Local history is kept. Reopen the command afterwards.
 
 ## Presets and languages
 
@@ -29,11 +43,11 @@ Open **⌘K → Manage Presets** (⇧⌘P) in either command. Create a preset or
 - **Variables** include `{{text}}`, `{{sourceLanguage}}`, `{{targetLanguage}}`, `{{sourceLanguageCode}}`, `{{targetLanguageCode}}`, `{{primaryLanguage}}`, and `{{secondaryLanguage}}`. A translation preset without a target name or code variable controls its own target.
 - **General** can be edited and reset. Deleting the active preset returns that command to General and keeps the input ready for Enter without sending it.
 
-M1 settings are upgraded in memory on load and saved in the new format on the next settings write. Your provider, model, language pair, selection preference, and last Polish style carry over. Updates preserve saved templates. To adopt a newer built-in prompt, open **Manage Presets**, select it, and choose **⌘K → Reset Preset**. Duplicate it first if you want to keep edits.
+Earlier single-service settings are upgraded in memory on load and saved in the new format on the next settings write. The old provider becomes the first saved service and the Global Default, and both commands inherit it. Your provider, model, language pair, selection preference, and last Polish style carry over. Updates preserve saved templates. To adopt a newer built-in prompt, open **Manage Presets**, select it, and choose **⌘K → Reset Preset**. Duplicate it first if you want to keep edits.
 
 ## Copying and history
 
-**TextShift Settings** holds three options: automatic copy (on by default), save history (on by default), and the history limit (100 by default).
+**Preferences** in TextShift Settings includes automatic copy (on by default), save history (on by default), and the history limit (100 by default).
 
 - **Automatic copy** writes the result to the clipboard once, only after the latest request finishes successfully. Drafts, cancelled, failed, interrupted, and superseded requests are never copied. It never pastes into another app.
 - **Copy failures**, automatic or manual, keep the result on screen. Choose **Retry Copy** in the error message, or use **Copy Result**. Neither one generates again.
@@ -45,9 +59,13 @@ Open **⌘K → History** (⇧⌘H) to search saved entries, copy a result or th
 
 - `npm run check` runs TypeScript, ESLint, local tests and a distribution build.
 - `npm run test:ollama -- qwen3.5:9b` runs a live smoke test against an installed model. Substitute a different local model ID if needed. The test uses fixed sample text.
+- `npm run test:m4` is an opt-in live check against real services. It is not part of `npm run check`, and generation requests can incur charges. Add `-- --list-only` to list models without generating, or `-- --provider openai|gemini|claude|ollama|custom` to check one.
+  - It reads `.env.m4.local` in the project root. The file must be Git-ignored, owned by you, and `chmod 600`. The extension and other checks never load it.
+  - Fields: `OPENAI_API_KEY`, `OPENAI_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `OLLAMA_MODEL`, `CUSTOM_BASE_URL`, `CUSTOM_PROTOCOL` (`responses`, `chat`, `anthropic`, or `gemini`), `CUSTOM_API_KEY`, `CUSTOM_MODEL`.
+  - A cloud service without a key, or Custom without a base URL, is skipped. Ollama is always tried on localhost. An empty model field lets the script pick a small one, or skip when it cannot.
 - `npm run bundle` builds a local installation archive.
 
-Multiple saved services, cloud credentials, non-streaming mode, and backups are planned for later milestones. See [the development plan](DEV_PLAN.md) for acceptance status.
+See [the development plan](DEV_PLAN.md) for acceptance status. Raycast desktop end-to-end testing is still deferred.
 
 ## Prompt evaluation
 
