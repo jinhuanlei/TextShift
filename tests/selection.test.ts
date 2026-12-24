@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { defaults, ollamaURL } from "../src/config";
 import { canReplace, captureSelection, replaceSelection } from "../src/selection";
+import { automatic } from "../src/prompts";
 import { Snapshot } from "../src/session";
 
 const original = { text: " selected\ntext ", appPath: "/Applications/Editor.app" };
 const complete: Snapshot = {
   status: "complete",
+  languages: automatic,
   source: original.text,
   result: "Revised *text*\nwith formatting.",
   settings: { ...defaults, provider: { kind: "Ollama", base: ollamaURL, model: "local" } },

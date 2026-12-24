@@ -16,11 +16,14 @@ import {
   useNavigation,
 } from "@raycast/api";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Command, Settings, styles } from "./config";
+import { Command } from "./config";
+import { activePreset } from "./presets";
+import { auto, directionLabel, languages, Languages, usesLanguage } from "./prompts";
+import { PresetManager } from "./preset-manager";
 import { Session } from "./session";
 import { readSelectedText } from "./native-selection";
 import { canReplace, captureSelection, replaceSelection, Selection } from "./selection";
-import { checkedGeneration, readSettings, sameProvider, updatePreferences } from "./storage";
+import { checkedGeneration, readSettings, sameProvider, updateLibrary, clearFailedTest } from "./storage";
 import { Setup } from "./setup";
 
 const close = () => closeMainWindow({ clearRootSearch: true, popToRootType: PopToRootType.Immediate });
@@ -98,6 +101,56 @@ export function TextShift({ command }: { command: Command }) {
   );
 }
 
+const languageLabel = { source: "Translate From", target: "Translate To" };
+
+// A pushed view keeps the language list out of the workspace's per-fragment renders.
+function LanguagePicker({ session, side }: { session: Session; side: keyof Languages }) {
+  const { pop } = useNavigation();
+  const current = useSyncExternalStore(session.subscribe, () => session.snapshot().languages[side]);
+  const [options] = useState(() => {
+    const { primary, secondary } = session.snapshot().settings;
+    const preferred = [primary.toLowerCase(), secondary.toLowerCase()];
+    const rank = (name: string) => {
+      const index = preferred.indexOf(name.toLowerCase());
+      return index < 0 ? preferred.length : index;
+    };
+    return [
+      auto,
+      ...[...languages].sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name)),
+    ];
+  });
+  return (
+    <List navigationTitle={languageLabel[side]} searchBarPlaceholder="Search languages or codes…">
+      {options.map((item) => {
+        const selected = item.code === current.code;
+        const name = item.code === "auto" ? "Auto" : item.name;
+        return (
+          <List.Item
+            key={item.code}
+            id={item.code}
+            title={name}
+            keywords={[item.code]}
+            icon={selected ? Icon.CheckCircle : Icon.Circle}
+            accessories={selected ? [{ text: "Current" }] : []}
+            actions={
+              <ActionPanel>
+                <Action
+                  title={`Select ${name}`}
+                  icon={Icon.CheckCircle}
+                  onAction={() => {
+                    session.changeLanguage(side, item);
+                    pop();
+                  }}
+                />
+              </ActionPanel>
+            }
+          />
+        );
+      })}
+    </List>
+  );
+}
+
 // Render model output as plain text, including Markdown links and image syntax.
 function plain(text: string) {
   return text.replace(/([\\\u0060*_{}[\]()<>#+.!|~&-])/g, "\\$1").replaceAll("\n", "  \n");
@@ -122,25 +175,37 @@ function Workspace({ session, selection }: { session: Session; selection: Select
   }, [session]);
 
   useEffect(() => {
+    // A failed test can also be saved from Settings while this window stays open.
+    if (settings.failedTest) lastFailed.current = settings.failedTest;
     if (status === "complete" && lastFailed.current) {
       lastFailed.current = undefined;
-      void persist({ failedTest: undefined });
+      void clearFailedTest(settings.provider).catch(() => failure("Could not save connection status"));
     }
-  }, [status]);
+  }, [status, settings.failedTest, settings.provider]);
 
-  async function persist(changes: Partial<Pick<Settings, "polishStyle" | "failedTest">>) {
-    try {
-      await updatePreferences(settings.provider, changes);
-    } catch {
-      await failure("Could not save preferences");
-    }
+  const library = settings.presets[session.command];
+  const preset = activePreset(library);
+
+  function selectPreset(id: string) {
+    if (locked || outputBusy.current || id === session.library.selected) return;
+    session.selectPreset(id);
+    if (session.library.selected !== id) return;
+    void updateLibrary(settings.provider, session.command, (saved) => ({ ...saved, selected: id })).catch(
+      () => failure("Could not remember this preset. Reopen the command to check your settings."),
+    );
   }
 
-  function changeStyle(value: string) {
-    const style = styles.find((s) => s === value);
-    if (!style || style === session.snapshot().settings.polishStyle || locked) return;
-    session.changeStyle(style);
-    void persist({ polishStyle: style });
+  function languageAction(side: keyof Languages) {
+    if (polishing || locked || !usesLanguage(preset, side)) return null;
+    const current = view.languages[side];
+    return (
+      <Action
+        title={languageLabel[side] + " · " + (current.code === "auto" ? "Auto" : current.name)}
+        shortcut={{ modifiers: side === "target" ? ["cmd"] : ["cmd", "shift"], key: "t" }}
+        icon={Icon.Globe}
+        onAction={() => push(<LanguagePicker session={session} side={side} />)}
+      />
+    );
   }
 
   function configure() {
@@ -252,17 +317,27 @@ function Workspace({ session, selection }: { session: Session; selection: Select
           onAction={session.submit}
         />
       )}
-      {polishing && !locked && (
-        <ActionPanel.Submenu title="Change Style" icon={Icon.Wand}>
-          {styles.map((style) => (
+      {languageAction("target")}
+      {languageAction("source")}
+      {!locked && (
+        <ActionPanel.Submenu title="Change Preset" icon={Icon.Wand}>
+          {library.items.map((item) => (
             <Action
-              key={style}
-              title={style}
-              icon={style === settings.polishStyle ? Icon.CheckCircle : Icon.Circle}
-              onAction={() => changeStyle(style)}
+              key={item.id}
+              title={item.name}
+              icon={item.id === preset.id ? Icon.CheckCircle : Icon.Circle}
+              onAction={() => selectPreset(item.id)}
             />
           ))}
         </ActionPanel.Submenu>
+      )}
+      {!locked && (
+        <Action
+          title="Manage Presets"
+          icon={Icon.PencilSquare}
+          shortcut={{ modifiers: ["cmd", "shift"], key: "p" }}
+          onAction={() => push(<PresetManager session={session} select={selectPreset} />)}
+        />
       )}
       {!locked && (
         <Action
@@ -290,6 +365,7 @@ function Workspace({ session, selection }: { session: Session; selection: Select
               : source.trim()
                 ? `Press **Enter** to ${title.toLowerCase()} your text.`
                 : "Type or paste text above, then press **Enter**.";
+  const detail = polishing ? body : body + "\n\n---\n\n" + plain(directionLabel(settings, view.languages));
   const model = `${settings.provider.kind} · ${settings.provider.model}`;
   return (
     <List
@@ -301,10 +377,10 @@ function Workspace({ session, selection }: { session: Session; selection: Select
       onSearchTextChange={session.edit}
       searchBarPlaceholder={`Enter text to ${title.toLowerCase()}…`}
       searchBarAccessory={
-        polishing && !locked ? (
-          <List.Dropdown tooltip="Writing Style" value={settings.polishStyle} onChange={changeStyle}>
-            {styles.map((style) => (
-              <List.Dropdown.Item key={style} value={style} title={style} />
+        !locked ? (
+          <List.Dropdown tooltip="Prompt Preset" value={preset.id} onChange={selectPreset}>
+            {library.items.map((item) => (
+              <List.Dropdown.Item key={item.id} value={item.id} title={item.name} />
             ))}
           </List.Dropdown>
         ) : null
@@ -317,7 +393,7 @@ function Workspace({ session, selection }: { session: Session; selection: Select
           title={heading}
           icon={{ source: polishing ? Icon.Wand : Icon.Globe, tintColor: Color.Green }}
           actions={actions}
-          detail={<List.Item.Detail markdown={body} />}
+          detail={<List.Item.Detail markdown={detail} />}
         />
         <List.Item
           id="source"

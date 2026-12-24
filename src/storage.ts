@@ -1,5 +1,6 @@
 import { LocalStorage } from "@raycast/api";
-import { loadSettings, Provider, Settings, settingsSchema } from "./config";
+import { Command, loadSettings, Provider, Settings, settingsSchema } from "./config";
+import { Library } from "./presets";
 import { Generate, generate, ServiceError } from "./service";
 
 const key = "textshift.settings";
@@ -18,13 +19,21 @@ function write(build: () => Promise<Settings>) {
   const next = pending.then(async () => {
     const settings = settingsSchema.parse(await build());
     await LocalStorage.setItem(key, JSON.stringify(settings));
+    return settings;
   });
-  pending = next.catch(() => {});
+  pending = next.then(
+    () => {},
+    () => {},
+  );
   return next;
 }
 
-export function saveSettings(settings: Settings) {
-  return write(async () => settings);
+// With `previous`, this updates that provider's settings and keeps the stored presets.
+// Without it, this is a full write for first-run setup.
+export function saveSettings(settings: Settings, previous?: Provider) {
+  return write(async () =>
+    previous ? { ...settings, presets: (await boundSettings(previous)).presets } : settings,
+  );
 }
 
 async function boundSettings(provider: Provider) {
@@ -35,11 +44,16 @@ async function boundSettings(provider: Provider) {
   return saved.settings;
 }
 
-export function updatePreferences(
-  provider: Provider,
-  changes: Partial<Pick<Settings, "polishStyle" | "failedTest">>,
-) {
-  return write(async () => ({ ...(await boundSettings(provider)), ...changes }));
+export function clearFailedTest(provider: Provider) {
+  return write(async () => ({ ...(await boundSettings(provider)), failedTest: undefined }));
+}
+
+export function updateLibrary(provider: Provider, command: Command, change: (library: Library) => Library) {
+  return write(async () => {
+    const settings = await boundSettings(provider);
+    const next = change(settings.presets[command]);
+    return { ...settings, presets: { ...settings.presets, [command]: next } };
+  });
 }
 
 export const checkedGeneration: Generate = async (provider, messages, signal, update) => {

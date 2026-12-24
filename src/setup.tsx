@@ -1,7 +1,7 @@
 import { Action, ActionPanel, Form, Icon, Keyboard } from "@raycast/api";
 import { useEffect, useRef, useState } from "react";
 import { defaults, normalizeURL, ollamaURL, Provider, providerSchema, Settings } from "./config";
-import { describeError, listModels, testConnection } from "./service";
+import { describeError, listModels, ServiceError, testConnection } from "./service";
 import { saveSettings } from "./storage";
 
 type Props = {
@@ -136,10 +136,13 @@ export function Setup({ existing, onSave, onCancel }: Props) {
       failedTest: check?.status === "failed" ? check.message : undefined,
     };
     try {
-      await saveSettings(next);
-      onSave(next);
-    } catch {
-      setError("Could not save settings. Your input is still here. Try again.");
+      onSave(await saveSettings(next, existing?.provider));
+    } catch (e) {
+      setError(
+        e instanceof ServiceError
+          ? e.message
+          : "Could not save settings. Your input is still here. Try again.",
+      );
     } finally {
       saving.current = false;
     }

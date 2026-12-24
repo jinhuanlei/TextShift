@@ -1,10 +1,8 @@
 import { z } from "zod";
+import { defaultLibrary, librarySchema } from "./presets";
 
 export const ollamaURL = "http://localhost:11434/v1";
 export type Command = "translate" | "polish";
-export const styles = ["General", "Technical", "Casual"] as const;
-export type Style = (typeof styles)[number];
-
 export function normalizeURL(value: string) {
   const url = new URL(value.trim());
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
@@ -31,22 +29,28 @@ export const providerSchema = z.object({
   model: text,
 });
 export type Provider = z.infer<typeof providerSchema>;
-export const settingsSchema = z.object({
-  version: z.literal(1),
+const shared = z.object({
   provider: providerSchema,
   failedTest: text.optional(),
   autoLoad: z.boolean(),
   primary: text,
   secondary: text,
-  polishStyle: z.enum(styles),
+});
+const legacy = shared.extend({
+  version: z.literal(1),
+  polishStyle: z.enum(["General", "Technical", "Casual"]),
+});
+export const settingsSchema = shared.extend({
+  version: z.literal(2),
+  presets: z.object({ translate: librarySchema, polish: librarySchema }),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 export const defaults = {
-  version: 1,
+  version: 2,
   autoLoad: true,
   primary: "Simplified Chinese",
   secondary: "English",
-  polishStyle: "General",
+  presets: { translate: defaultLibrary("translate"), polish: defaultLibrary("polish") },
 } as const;
 
 export type LoadResult =
@@ -61,7 +65,24 @@ export async function loadSettings(read: () => Promise<unknown>): Promise<LoadRe
   }
   if (raw === undefined) return { status: "new" };
   try {
-    if (typeof raw === "string") return { status: "ready", settings: settingsSchema.parse(JSON.parse(raw)) };
+    if (typeof raw !== "string") return { status: "invalid" };
+    const parsed = JSON.parse(raw);
+    // Upgrade in memory. Only an explicit settings write replaces the original data.
+    if (parsed?.version === 1) {
+      const { polishStyle, ...old } = legacy.parse(parsed);
+      return {
+        status: "ready",
+        settings: {
+          ...old,
+          version: 2,
+          presets: {
+            translate: defaultLibrary("translate"),
+            polish: defaultLibrary("polish", polishStyle.toLowerCase()),
+          },
+        },
+      };
+    }
+    return { status: "ready", settings: settingsSchema.parse(parsed) };
   } catch {
     /* Keep the original value available for recovery. */
   }

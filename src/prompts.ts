@@ -1,33 +1,58 @@
-import { Command, Settings, Style } from "./config";
-
-const translation = `Translate the input and return only the translation.
-Source: auto. Target: auto.
-Infer the main language from the sentence structure and context.
-If the source is {{primaryLanguage}}, translate into {{secondaryLanguage}}.
-For any other source, translate into {{primaryLanguage}}.
-Preserve identifiers, code, URLs, and formatting. Translate ordinary words
-naturally even when they are borrowed from another language.`;
-
-const polishing: Record<Style, string> = {
-  General:
-    "Improve clarity, grammar, and flow in the original language. Preserve meaning, formatting, and identifiers. Return only the revised text.",
-  Technical:
-    "Improve technical clarity and precision in the original language. Preserve the author's meaning, API names, identifiers, and Markdown. Return only the edited text.",
-  Casual:
-    "Rewrite in a natural conversational tone in the original language. Keep the meaning and return only the revised text.",
-};
+import type { Command, Settings } from "./config";
+import { activePreset, Preset, Variable } from "./presets";
 
 export type Message = { role: "system" | "user"; content: string };
+export type Language = { code: string; name: string };
+export type Languages = { source: Language; target: Language };
+export const auto = { code: "auto", name: "auto" };
+export const automatic = { source: auto, target: auto };
 
-export function messages(command: Command, settings: Settings, source: string): Message[] {
-  const system =
-    command === "polish"
-      ? polishing[settings.polishStyle]
-      : translation.replace(/{{(primary|secondary)Language}}/g, (_, key) =>
-          key === "primary" ? settings.primary : settings.secondary,
-        );
+const english = new Intl.DisplayNames("en", { type: "language" });
+export const languages: Language[] = [
+  { code: "zh-Hans", name: "Simplified Chinese" },
+  { code: "zh-Hant", name: "Traditional Chinese" },
+  ..."en ja ko es fr de it pt pt-BR ru ar nl sv pl hi vi th id tr uk cs da fi el he hu ms no ro sk bg ca et bn fa fil hr lt lv sl sr sw ta te ur yue"
+    .split(" ")
+    .map((code) => ({ code, name: english.of(code) ?? code })),
+];
+
+export function usesLanguage(preset: Preset, side: keyof Languages) {
+  return [preset.system, preset.user].some(
+    (template) => template.includes(`{{${side}Language}}`) || template.includes(`{{${side}LanguageCode}}`),
+  );
+}
+
+export function directionLabel(settings: Settings, { source, target }: Languages) {
+  const preset = activePreset(settings.presets.translate);
+  if (!usesLanguage(preset, "target")) return "Target set by preset";
+  const from = usesLanguage(preset, "source") ? source : auto;
+  if (from.code === "auto" && target.code === "auto")
+    return `Auto · ${settings.primary} ⇄ ${settings.secondary}`;
+  return `${from.code === "auto" ? "Auto" : from.name} → ${target.code === "auto" ? "Auto" : target.name}`;
+}
+
+export function messages(
+  command: Command,
+  settings: Settings,
+  text: string,
+  languages: Languages = automatic,
+  preset = activePreset(settings.presets[command]),
+): [Message, Message] {
+  const source = command === "translate" ? languages.source : auto;
+  const target = command === "translate" ? languages.target : { name: "same", code: "same" };
+  const values: Record<Variable, string> = {
+    text,
+    sourceLanguage: source.name,
+    sourceLanguageCode: source.code,
+    targetLanguage: target.name,
+    targetLanguageCode: target.code,
+    primaryLanguage: settings.primary,
+    secondaryLanguage: settings.secondary,
+  };
+  // One pass, including when input contains template syntax or replacement patterns.
+  const render = (template: string) => template.replace(/\{\{(\w+)\}\}/g, (_, key: Variable) => values[key]);
   return [
-    { role: "system", content: system },
-    { role: "user", content: source },
+    { role: "system", content: render(preset.system) },
+    { role: "user", content: render(preset.user) },
   ];
 }

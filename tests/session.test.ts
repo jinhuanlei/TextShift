@@ -102,7 +102,7 @@ for (const command of ["translate", "polish"] as const) {
     for (const change of ["", "n", "ni", "你", "pasted\ntext", "  "]) session.edit(change);
     await session.submit();
     session.edit("  {{text}}\nfinal  ");
-    session.changeStyle("Technical");
+    session.selectPreset("technical");
     await wait(350);
     assert.equal(session.snapshot().result, "");
     assert.equal(sent.length, 1);
@@ -123,8 +123,8 @@ test("Style changes retain source and provider. Only the current stream can publ
     return "complete " + id;
   });
   session.start();
-  session.changeStyle("Technical");
-  session.changeStyle("Casual");
+  session.selectPreset("technical");
+  session.selectPreset("casual");
   assert.equal(calls.length, 3);
   assert.equal(calls[0]?.[2].aborted, true);
   assert.equal(calls[1]?.[2].aborted, true);
@@ -135,7 +135,7 @@ test("Style changes retain source and provider. Only the current stream can publ
   }
   await wait(50);
   assert.equal(session.snapshot().result, "complete 3");
-  session.changeStyle("General");
+  session.selectPreset("general");
   assert.equal(calls[3]?.[1][1]?.content, "original");
   session.edit("next draft");
   await wait(10);

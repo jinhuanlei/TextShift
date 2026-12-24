@@ -1,5 +1,6 @@
-import { Command, Settings, Style } from "./config";
-import { messages } from "./prompts";
+import { Command, Settings } from "./config";
+import { activePreset, Library } from "./presets";
+import { automatic, Language, Languages, messages, usesLanguage } from "./prompts";
 import { describeError, Generate } from "./service";
 
 export type Snapshot = {
@@ -8,6 +9,7 @@ export type Snapshot = {
   status: "draft" | "running" | "complete" | "error" | "cancelled";
   error?: string;
   settings: Settings;
+  languages: Languages;
 };
 
 export class Session {
@@ -22,7 +24,7 @@ export class Session {
     selection: string,
     private generate: Generate,
   ) {
-    this.state = { settings, source: selection, result: "", status: "draft" };
+    this.state = { settings, languages: automatic, source: selection, result: "", status: "draft" };
   }
 
   snapshot = () => this.state;
@@ -95,17 +97,49 @@ export class Session {
     }
   }
 
-  changeStyle(style: Style) {
-    const { settings, status } = this.state;
-    if (this.command !== "polish" || settings.polishStyle === style) return;
+  private revise(change: Partial<Snapshot>, rerun: boolean) {
+    const { status } = this.state;
     this.stop();
-    this.patch({
-      settings: { ...settings, polishStyle: style },
-      status: "draft",
-      result: "",
-      error: undefined,
-    });
-    if (status === "complete" || status === "running") void this.submit();
+    this.patch({ ...change, status: "draft", result: "", error: undefined });
+    if (rerun && (status === "complete" || status === "running")) void this.submit();
+  }
+
+  get library() {
+    return this.state.settings.presets[this.command];
+  }
+
+  // A save can finish after a newer selection, so keep ours unless that preset was deleted.
+  applyLibrary(saved: Library) {
+    const { selected } = this.library;
+    const kept = saved.items.some((item) => item.id === selected);
+    this.replaceLibrary({ ...saved, selected: kept ? selected : "general" }, false);
+  }
+
+  // Changing an active template invalidates the output. Only explicit selection reruns it.
+  private replaceLibrary(library: Library, rerun: boolean) {
+    const { settings } = this.state;
+    const before = activePreset(this.library);
+    const next = activePreset(library);
+    const change = { settings: { ...settings, presets: { ...settings.presets, [this.command]: library } } };
+    if (before.id !== next.id || before.system !== next.system || before.user !== next.user)
+      this.revise(change, rerun);
+    else this.patch(change);
+  }
+
+  selectPreset(id: string) {
+    if (this.library.selected === id || !this.library.items.some((item) => item.id === id)) return;
+    this.replaceLibrary({ ...this.library, selected: id }, true);
+  }
+
+  changeLanguage(side: keyof Languages, language: Language) {
+    const { languages } = this.state;
+    if (
+      this.command !== "translate" ||
+      languages[side].code === language.code ||
+      !usesLanguage(activePreset(this.library), side)
+    )
+      return;
+    this.revise({ languages: { ...languages, [side]: language } }, true);
   }
 
   submit = async () => {
@@ -118,14 +152,19 @@ export class Session {
     try {
       const result = await this.generate(
         settings.provider,
-        messages(this.command, settings, source),
+        messages(this.command, settings, source, this.state.languages),
         request.signal,
         (text) => {
           if (this.current === request) this.patch({ result: text });
         },
       );
       if (this.current === request) {
-        this.patch({ status: "complete", result, settings: { ...settings, failedTest: undefined } });
+        // Presets may have been saved while this request ran, so patch the current settings.
+        this.patch({
+          status: "complete",
+          result,
+          settings: { ...this.state.settings, failedTest: undefined },
+        });
       }
     } catch (error) {
       if (this.current === request) this.patch({ status: "error", error: describeError(error), result: "" });
