@@ -54,6 +54,8 @@ export class Session {
     return () => {
       active = false;
       this.cancel();
+      // A finished result must not be copied or saved after the window is gone.
+      this.latest = undefined;
     };
   }
 
@@ -165,17 +167,21 @@ export class Session {
     this.latest = undefined;
     // Capture what was sent now, since presets can change while the request runs.
     const { languages } = this.state;
+    const preset = activePreset(this.library);
+    // A fixed-language preset ignores an override, so do not record a stale one.
+    const recorded = (side: keyof Languages) =>
+      usesLanguage(preset, side) ? languages[side].name : "Set by preset";
     const translating = this.command === "translate";
     const submitted: Omit<Completion, "result"> = {
       command: this.command,
       source,
-      presetName: activePreset(this.library).name,
+      presetName: preset.name,
       serviceName: settings.provider.kind,
       model: settings.provider.model,
       primary: settings.primary,
       secondary: settings.secondary,
-      sourceLanguage: translating ? languages.source.name : "auto",
-      targetLanguage: translating ? languages.target.name : "same",
+      sourceLanguage: translating ? recorded("source") : "auto",
+      targetLanguage: translating ? recorded("target") : "same",
     };
     this.patch({ status: "running", result: "", error: undefined });
     try {

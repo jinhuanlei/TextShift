@@ -14,6 +14,7 @@ function harness(generate: Generate, toggles: EffectSettings = on) {
   const copies: string[] = [];
   const saved: [Completion, number][] = [];
   const effects = createEffects({
+    read: async () => toggles,
     copy: async (text) => void copies.push(text),
     append: async (entry, limit) => void saved.push([entry, limit]),
   });
@@ -98,6 +99,7 @@ test("Metadata is captured at submission", async () => {
     items: library.items.map((item) => (item.id === "general" ? { ...item, name: "Renamed" } : item)),
   });
   await done;
+  await run.effects.settled();
   assert.equal(run.saved[0]?.[0].presetName, "General");
 });
 
@@ -112,8 +114,8 @@ test("One failing effect does not disrupt the other, and a copy retry only copie
       done.push(name);
       return Promise.resolve();
     };
-    const effects = createEffects({ copy: io("copy"), append: io("append") });
-    let report: Promise<{ copyFailed: boolean; historyFailed: boolean }> | undefined;
+    const effects = createEffects({ read: async () => on, copy: io("copy"), append: io("append") });
+    let report: ReturnType<typeof effects.complete> | undefined;
     const session = new Session(
       "polish",
       settings,
@@ -124,7 +126,11 @@ test("One failing effect does not disrupt the other, and a copy retry only copie
       },
     );
     await session.submit();
-    assert.deepEqual(await report, { copyFailed: broken === "copy", historyFailed: broken === "append" });
+    assert.deepEqual(await report, {
+      settingsFailed: false,
+      copyFailed: broken === "copy",
+      historyFailed: broken === "append",
+    });
     assert.deepEqual(done, [broken === "copy" ? "append" : "copy"]);
     assert.equal(session.snapshot().result, "answer 1");
     fail = false;
@@ -136,6 +142,7 @@ test("One failing effect does not disrupt the other, and a copy retry only copie
 test("A slow older clipboard write cannot overwrite a newer one, and stale queued copies are dropped", async () => {
   const written: string[] = [];
   const effects = createEffects({
+    read: async () => on,
     copy: async (text) => {
       await wait(text === "first" ? 20 : 1);
       written.push(text);
@@ -152,7 +159,7 @@ test("A slow older clipboard write cannot overwrite a newer one, and stale queue
 test("An edit after completion drops a copy that has not started", async () => {
   let release!: () => void;
   const blocker = new Promise<void>((resolve) => (release = resolve));
-  const busy = createEffects({ copy: () => blocker, append: async () => {} });
+  const busy = createEffects({ read: async () => on, copy: () => blocker, append: async () => {} });
   void busy.copy("earlier");
   let queued: Promise<unknown> | undefined;
   let copied = true;
@@ -180,6 +187,7 @@ test("Rerun sends an identical or replacement source once and never replaces an 
     return "answer";
   });
   await run.session.submit();
+  await run.effects.settled();
   run.session.rerun("source");
   await wait(10);
   run.session.rerun("older");
@@ -226,4 +234,114 @@ test("A result discarded by new preferences is no longer current", async () => {
   assert.equal(current(), true);
   session.applyPreferences({ ...session.snapshot().settings, primary: "Japanese" });
   assert.equal(current(), false);
+});
+
+// Effects whose settings are read through `read`, as if another command could change them.
+function shared(read: () => Promise<EffectSettings>) {
+  const copies: string[] = [];
+  const saved: number[] = [];
+  const effects = createEffects({
+    read,
+    copy: async (text) => void copies.push(text),
+    append: async (_, limit) => void saved.push(limit),
+  });
+  return { effects, copies, saved };
+}
+
+const entry = { result: "answer" } as Completion;
+const off = { autoCopy: false, saveHistory: false, historyLimit: 7 };
+const current = () => true;
+
+test("Toggles disabled elsewhere stop effects, and a disabled run is never opted back in", async () => {
+  for (const [submitted, now] of [
+    [on, off],
+    [off, on],
+  ] as const) {
+    const run = shared(async () => now);
+    await run.effects.complete(entry, submitted, current);
+    assert.deepEqual([run.copies, run.saved], [[], []]);
+  }
+  for (const autoCopy of [true, false]) {
+    const run = shared(async () => ({ ...on, autoCopy, saveHistory: !autoCopy }));
+    await run.effects.complete(entry, on, current);
+    assert.deepEqual([run.copies.length, run.saved.length], [Number(autoCopy), Number(!autoCopy)]);
+  }
+});
+
+test("The latest history limit applies, and settled covers the settings read", async () => {
+  const run = shared(async () => {
+    await wait(10);
+    return { ...on, historyLimit: 2 };
+  });
+  void run.effects.complete(entry, on, current);
+  await run.effects.settled();
+  assert.deepEqual([run.copies, run.saved], [["answer"], [2]]);
+});
+
+test("Unreadable settings skip automatic effects but keep manual copy", async () => {
+  const run = shared(async () => {
+    throw new Error();
+  });
+  assert.deepEqual(await run.effects.complete(entry, on, current), {
+    settingsFailed: true,
+    copyFailed: false,
+    historyFailed: false,
+  });
+  assert.deepEqual([run.copies, run.saved], [[], []]);
+  assert.equal(await run.effects.copy("answer"), true);
+});
+
+test("One failed settings read skips both effects, even if a later read would succeed", async () => {
+  let reads = 0;
+  const run = shared(async () => {
+    if (++reads === 1) throw new Error();
+    return on;
+  });
+  const report = await run.effects.complete(entry, on, current);
+  assert.equal(report.settingsFailed, true);
+  assert.equal(reads, 1);
+  assert.deepEqual([run.copies, run.saved], [[], []]);
+});
+
+test("A result that goes stale or unmounts during the settings read is not written", async () => {
+  for (const action of ["edit", "close"]) {
+    let reads = 0;
+    const run = shared(async () => {
+      reads++;
+      await wait(10);
+      return on;
+    });
+    const session = new Session(
+      "polish",
+      settings,
+      "source",
+      async () => "answer",
+      (result, submitted, isCurrent) => void run.effects.complete(result, submitted, isCurrent),
+    );
+    const close = session.mount();
+    await wait(1);
+    assert.equal(session.snapshot().status, "complete");
+    assert.ok(reads > 0);
+    if (action === "edit") session.edit("draft");
+    else close();
+    await run.effects.settled();
+    assert.deepEqual([run.copies, run.saved], [[], []], action);
+  }
+});
+
+test("A fixed-language preset does not record a stale language override", async () => {
+  const run = harness(async () => "answer");
+  run.session.changeLanguage("target", { code: "ja", name: "Japanese" });
+  const library = run.session.library;
+  run.session.applyLibrary({
+    ...library,
+    items: library.items.map((item) =>
+      item.id === "general" ? { ...item, system: "Translate into French." } : item,
+    ),
+  });
+  assert.equal(run.session.snapshot().languages.target.name, "Japanese");
+  await run.session.submit();
+  await run.effects.settled();
+  assert.equal(run.saved[0]?.[0].sourceLanguage, "Set by preset");
+  assert.equal(run.saved[0]?.[0].targetLanguage, "Set by preset");
 });
