@@ -327,3 +327,22 @@ test("A change in the other runtime aborts a running request, and rechecks stop 
     globalThis.fetch = fetch;
   }
 });
+
+test("A18/A25: a failed delete or import write keeps the old configuration, and a retry works", async () => {
+  const { first } = await twoServices();
+  const { deletionImpact } = await import("../src/accounts");
+  const saved = await storage.readState();
+  assert.ok(saved.status === "ready");
+  if (saved.status !== "ready") return;
+  const impact = deletionImpact(saved.state, first.id, { action: "clear" });
+  const backup = await storage.exportBackup();
+  const before = stored;
+  failWrites = true;
+  await assert.rejects(storage.deleteService(impact), /disk full/);
+  await assert.rejects(storage.importBackup(backup), /disk full/);
+  failWrites = false;
+  assert.equal(stored, before);
+  // A fresh read, as after a restart, still sees both services, and the same preview applies.
+  await storage.deleteService(impact);
+  assert.ok(!stored?.includes("sk-first"));
+});

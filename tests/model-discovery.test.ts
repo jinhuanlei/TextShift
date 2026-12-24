@@ -264,3 +264,16 @@ test("The cached status uses the current revision and never sends a request", as
   assert.equal(await status({ id: "home" }), "listed");
   assert.equal(requests, 0);
 });
+
+test("A27/A29: a timeout keeps the list, and discovery writes nothing but its own cache", async () => {
+  const h = await filled();
+  h.clock.now += 10;
+  void h.view.refresh();
+  h.calls[1]!.reject(new DOMException("The operation timed out.", "TimeoutError"));
+  await settle();
+  assert.deepEqual(ids(h.view), ["a", "b"]);
+  assert.ok(h.view.snapshot().error);
+  void h.view.refresh();
+  await answer(h.calls[2], "c");
+  assert.deepEqual([...h.data.keys()], ["model-cache:work"]);
+});
