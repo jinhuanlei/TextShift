@@ -346,3 +346,23 @@ test("A18/A25: a failed delete or import write keeps the old configuration, and 
   await storage.deleteService(impact);
   assert.ok(!stored?.includes("sk-first"));
 });
+
+test("A24: an edited backup restores into an empty store with keys, keyless services and preferences", async () => {
+  await twoServices();
+  await storage.savePreferences({ historyLimit: 7 });
+  const backup = JSON.parse(await storage.exportBackup());
+  backup.services[0].model = "edited-model";
+  stored = undefined;
+  await storage.importBackup(JSON.stringify(backup));
+  const restored = await storage.readState();
+  assert.ok(restored.status === "ready");
+  if (restored.status !== "ready") return;
+  const { listServices } = await import("../src/accounts");
+  const services = listServices(restored.state).services;
+  assert.deepEqual(
+    services.map((s) => [s.model, s.apiKey]),
+    backup.services.map((s: { model: string; apiKey?: string }) => [s.model, s.apiKey]),
+  );
+  assert.equal((await storage.readPreferences()).historyLimit, 7);
+  assert.ok(!JSON.stringify(backup).includes("history."));
+});
