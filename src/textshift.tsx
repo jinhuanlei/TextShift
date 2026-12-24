@@ -16,7 +16,10 @@ import {
   useNavigation,
 } from "@raycast/api";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Command } from "./config";
+import { Command, Settings } from "./config";
+import { copyFailed, effects, onCompletion } from "./effects";
+import { HistoryView } from "./history-view";
+import { plain } from "./markdown";
 import { activePreset } from "./presets";
 import { auto, directionLabel, languages, Languages, usesLanguage } from "./prompts";
 import { PresetManager } from "./preset-manager";
@@ -41,6 +44,9 @@ type Screen =
   | { status: "new"; selection: Selection }
   | { status: "ready"; session: Session; selection: Selection };
 
+const openSession = (command: Command, settings: Settings, source: string) =>
+  new Session(command, settings, source, checkedGeneration, onCompletion);
+
 export function TextShift({ command }: { command: Command }) {
   const [screen, setScreen] = useState<Screen>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -61,7 +67,7 @@ export function TextShift({ command }: { command: Command }) {
         setScreen({
           status: "ready",
           selection,
-          session: new Session(command, data.settings, selection.text, checkedGeneration),
+          session: openSession(command, data.settings, selection.text),
         });
     }
     void open();
@@ -79,7 +85,7 @@ export function TextShift({ command }: { command: Command }) {
           setScreen({
             status: "ready",
             selection: screen.selection,
-            session: new Session(command, settings, screen.selection.text, checkedGeneration),
+            session: openSession(command, settings, screen.selection.text),
           });
         }}
       />
@@ -149,11 +155,6 @@ function LanguagePicker({ session, side }: { session: Session; side: keyof Langu
       })}
     </List>
   );
-}
-
-// Render model output as plain text, including Markdown links and image syntax.
-function plain(text: string) {
-  return text.replace(/([\\\u0060*_{}[\]()<>#+.!|~&-])/g, "\\$1").replaceAll("\n", "  \n");
 }
 
 function Workspace({ session, selection }: { session: Session; selection: Selection }) {
@@ -237,11 +238,19 @@ function Workspace({ session, selection }: { session: Session; selection: Select
     if (current !== view || current.status === "running" || outputBusy.current) return;
     if (current.status === "complete") {
       outputBusy.current = true;
+      // A harmless settings patch keeps the result, so the copy and its retry compare content.
+      const isCurrent = () => {
+        const { status, source, result } = session.snapshot();
+        return status === "complete" && source === current.source && result === current.result;
+      };
       try {
-        await Clipboard.copy(current.result);
+        await effects.copy(current.result, isCurrent);
+        await effects.settled();
         if (session.snapshot() === current) await close();
       } catch {
-        await failure(
+        await copyFailed(
+          current.result,
+          isCurrent,
           replaceByDefault ? "Copy failed. Press ⌘Enter to retry." : "Copy failed. Press Enter to retry.",
         );
       } finally {
@@ -260,6 +269,8 @@ function Workspace({ session, selection }: { session: Session; selection: Select
     if (outputBusy.current) return;
     outputBusy.current = true;
     try {
+      // A pending automatic copy must not interleave with the paste.
+      await effects.settled();
       const outcome = await replaceSelection(
         selection,
         view,
@@ -339,6 +350,14 @@ function Workspace({ session, selection }: { session: Session; selection: Select
           onAction={() => push(<PresetManager session={session} select={selectPreset} />)}
         />
       )}
+      <Action
+        title="History"
+        icon={Icon.List}
+        shortcut={{ modifiers: ["cmd", "shift"], key: "h" }}
+        onAction={() =>
+          push(<HistoryView session={session} locked={locked} isBusy={() => outputBusy.current} />)
+        }
+      />
       {!locked && (
         <Action
           title="TextShift Settings"

@@ -1,6 +1,6 @@
 # TextShift
 
-Translate and polish selected text in Raycast on macOS. This personal M2 build uses one Ollama or keyless Chat Completions endpoint at a time.
+Translate and polish selected text in Raycast on macOS. This personal M3 build uses one Ollama or keyless Chat Completions endpoint at a time.
 
 ## Run locally
 
@@ -31,10 +31,20 @@ Open **⌘K → Manage Presets** (⇧⌘P) in either command. Create a preset or
 
 M1 settings are upgraded in memory on load and saved in the new format on the next settings write. Your provider, model, language pair, selection preference, and last Polish style carry over. Updates preserve saved templates. To adopt a newer built-in prompt, open **Manage Presets**, select it, and choose **⌘K → Reset Preset**. Duplicate it first if you want to keep edits.
 
+## Copying and history
+
+**TextShift Settings** holds three options: automatic copy (on by default), save history (on by default), and the history limit (100 by default).
+
+- **Automatic copy** writes the result to the clipboard once, only after the latest request finishes successfully. Drafts, cancelled, failed, interrupted, and superseded requests are never copied. It never pastes into another app.
+- **Copy failures**, automatic or manual, keep the result on screen. Choose **Retry Copy** in the error message, or use **Copy Result**. Neither one generates again.
+- **History** saves the original text, result, command, preset, service, model, languages, and time, locally, under the same success rule as automatic copy. Turning it off stops new entries and keeps existing ones until you delete them.
+
+Open **⌘K → History** (⇧⌘H) to search saved entries, copy a result or the original, delete one entry, or clear everything after a confirmation. **Rerun with Translate** or **Rerun with Polish** sends the saved original from the current window, using its current preset, languages, service, and model, even if another command created the entry. TextShift asks before it replaces different text in the window. If the rerun text differs from your original selection, **Enter** copies the result instead of replacing it.
+
 ## Verification
 
 - `npm run check` runs TypeScript, ESLint, local tests and a distribution build.
 - `npm run test:ollama -- qwen3.5:9b` runs a live smoke test against an installed model. Substitute a different local model ID if needed. The test uses fixed sample text.
 - `npm run bundle` builds a local installation archive.
 
-Automatic copying, history, multiple saved services, cloud credentials, non-streaming mode, and backups are planned for later milestones. See [the development plan](DEV_PLAN.md) for acceptance status.
+Multiple saved services, cloud credentials, non-streaming mode, and backups are planned for later milestones. See [the development plan](DEV_PLAN.md) for acceptance status.

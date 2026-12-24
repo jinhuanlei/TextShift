@@ -1,3 +1,4 @@
+import type { Completion } from "./completion";
 import { Command, Settings } from "./config";
 import { activePreset, Library } from "./presets";
 import { automatic, Language, Languages, messages, usesLanguage } from "./prompts";
@@ -15,6 +16,8 @@ export type Snapshot = {
 export class Session {
   private current?: AbortController;
   private started = false;
+  // The completion whose result is still the one on screen.
+  private latest?: Completion;
   private listeners = new Set<() => void>();
   private state: Snapshot;
 
@@ -23,6 +26,7 @@ export class Session {
     settings: Settings,
     selection: string,
     private generate: Generate,
+    private onComplete?: (entry: Completion, settings: Settings, isCurrent: () => boolean) => void,
   ) {
     this.state = { settings, languages: automatic, source: selection, result: "", status: "draft" };
   }
@@ -69,6 +73,7 @@ export class Session {
   };
 
   private stop() {
+    this.latest = undefined;
     this.current?.abort();
     this.current = undefined;
   }
@@ -86,6 +91,7 @@ export class Session {
       (settings.primary !== this.state.settings.primary ||
         settings.secondary !== this.state.settings.secondary);
     if (languageChanged || settings.failedTest || this.state.settings.failedTest) {
+      this.latest = undefined;
       this.patch({
         settings,
         result: "",
@@ -142,29 +148,62 @@ export class Session {
     this.revise({ languages: { ...languages, [side]: language } }, true);
   }
 
+  // Unlike edit, this runs even when the source matches the current one.
+  rerun = (source: string) => {
+    this.stop();
+    this.started = true;
+    this.patch({ source, status: "draft", result: "", error: undefined });
+    void this.submit();
+  };
+
   submit = async () => {
     const { settings, source } = this.state;
     if (!source.trim() || this.current) return;
     this.started = true;
     const request = new AbortController();
     this.current = request;
+    this.latest = undefined;
+    // Capture what was sent now, since presets can change while the request runs.
+    const { languages } = this.state;
+    const translating = this.command === "translate";
+    const submitted: Omit<Completion, "result"> = {
+      command: this.command,
+      source,
+      presetName: activePreset(this.library).name,
+      serviceName: settings.provider.kind,
+      model: settings.provider.model,
+      primary: settings.primary,
+      secondary: settings.secondary,
+      sourceLanguage: translating ? languages.source.name : "auto",
+      targetLanguage: translating ? languages.target.name : "same",
+    };
     this.patch({ status: "running", result: "", error: undefined });
     try {
       const result = await this.generate(
         settings.provider,
-        messages(this.command, settings, source, this.state.languages),
+        messages(this.command, settings, source, languages),
         request.signal,
         (text) => {
           if (this.current === request) this.patch({ result: text });
         },
       );
       if (this.current === request) {
+        const entry = { ...submitted, result };
+        this.latest = entry;
         // Presets may have been saved while this request ran, so patch the current settings.
         this.patch({
           status: "complete",
           result,
           settings: { ...this.state.settings, failedTest: undefined },
         });
+        // A listener may have revised the session during the patch.
+        if (this.current === request) {
+          try {
+            this.onComplete?.(entry, settings, () => this.latest === entry);
+          } catch {
+            // A side effect must not turn a good result into a failed request.
+          }
+        }
       }
     } catch (error) {
       if (this.current === request) this.patch({ status: "error", error: describeError(error), result: "" });
