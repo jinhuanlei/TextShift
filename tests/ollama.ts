@@ -28,6 +28,13 @@ async function main() {
 
   const text = "we fix the issue with parseURL() yesterday.";
   for (const id of ["technical", "casual", "professional"]) await run("polish", id, text);
+  // A question in the source must be edited, not answered. Repeat because model output varies.
+  for (let i = 0; i < 5; i++)
+    assert.match((await run("polish", "general", "how is you")).trim(), /^how are you( doing)?\?$/i);
+  assert.match(
+    (await run("polish", "general", "what is the capital of france")).trim(),
+    /^what is the capital of france\?$/i,
+  );
   assert.match(await run("translate", "general", text), /\p{Script=Han}/u);
   const mixed = "这个 function 的 implementation 有问题，需要修改 parseURL()。";
   assert.doesNotMatch(await run("translate", "technical", mixed), /\p{Script=Han}/u);
