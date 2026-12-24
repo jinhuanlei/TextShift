@@ -1,34 +1,12 @@
 import { z } from "zod";
 import { defaultLibrary, librarySchema } from "./presets";
+import { normalizeURL, ollamaURL, Provider, providerSchema } from "./provider";
 
-export const ollamaURL = "http://localhost:11434/v1";
+export { normalizeURL, ollamaURL, providerSchema };
+export type { Provider };
 export type Command = "translate" | "polish";
-export function normalizeURL(value: string) {
-  const url = new URL(value.trim());
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error("Use an HTTP(S) base URL without credentials, query parameters, or fragments.");
-  }
-  url.pathname = url.pathname.replace(/\/+$/, "").replace(/\/(chat\/completions|models)$/, "");
-  return url.href.replace(/\/+$/, "");
-}
 
 const text = z.string().trim().min(1);
-export const providerSchema = z.object({
-  kind: z.enum(["Ollama", "Custom"]),
-  base: text.transform((value, ctx) => {
-    try {
-      return normalizeURL(value);
-    } catch {
-      ctx.addIssue({
-        code: "custom",
-        message: "Enter a valid HTTP(S) base URL without credentials or query parameters.",
-      });
-      return z.NEVER;
-    }
-  }),
-  model: text,
-});
-export type Provider = z.infer<typeof providerSchema>;
 const shared = z.object({
   provider: providerSchema,
   failedTest: text.optional(),

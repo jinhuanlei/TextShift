@@ -1,48 +1,219 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { normalizeURL, Provider, providerSchema } from "./config";
+import { authHeaders, completeText, generationBody, ServiceError, streamStep } from "./protocol";
+import { generationURL, normalizeURL, Protocol, protocolOf, Provider, providerSchema } from "./provider";
 import { Message } from "./prompts";
 
-export class ServiceError extends Error {}
+export { ServiceError };
+export type { ErrorCategory } from "./protocol";
+
 export function describeError(error: unknown) {
   if (error instanceof ServiceError) return error.message;
   if (error instanceof Error && error.name === "TimeoutError")
     return "The request timed out. Check the service and retry.";
-  if (error instanceof SyntaxError)
-    return "Invalid response. Check that the service supports Chat Completions.";
+  if (error instanceof z.ZodError) return "Invalid service settings. Check the address, model, and API key.";
+  if (error instanceof SyntaxError) return "Invalid response. Check the protocol and endpoint.";
   return "Cannot reach the service. Check the address and make sure the server is running.";
 }
 
-async function request(url: string, options: RequestInit) {
-  const response = await fetch(url, { ...options, redirect: "error" });
-  if (!response.ok) {
-    await response.body?.cancel();
-    const reason: Record<number, string> = {
-      401: "Authentication required. Choose a service that works without an API key.",
-      403: "Access denied. Check the server permissions.",
-      404: "Endpoint or model not found. Check the URL and model ID.",
-      429: "Rate limit reached. Retry later.",
-    };
-    throw new ServiceError(
-      reason[response.status] ?? `Service returned HTTP ${response.status}. Check the server and retry.`,
-    );
+// Reads a bounded prefix of an error body, only to classify it.
+async function errorHint(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let hint = "";
+  try {
+    while (hint.length < 4096) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      hint += decoder.decode(chunk.value, { stream: true });
+    }
+  } catch {
+    // The status code still classifies the failure.
   }
+  await reader.cancel().catch(() => {});
+  return hint;
+}
+
+async function httpError(response: Response) {
+  const hint = await errorHint(response);
+  let status = response.status;
+  // Gemini reports an invalid key as HTTP 400.
+  if (status === 400 && /API_KEY_INVALID|API key not valid/i.test(hint)) status = 401;
+  if (status === 400 && /model_not_found|model[^"]{0,80}(not found|does not exist)/i.test(hint)) status = 404;
+  if (status === 401)
+    return new ServiceError("Authentication required. Check the API key for this service.", "auth");
+  if (status === 403)
+    return new ServiceError("Access denied. Check the account or server permissions.", "permission");
+  if (status === 404)
+    return new ServiceError("Endpoint or model not found. Check the URL and model ID.", "model");
+  if (status === 429) return new ServiceError("Rate limit reached. Retry later.", "rate_limit");
+  return new ServiceError(
+    `Service returned HTTP ${status}. Check the server and retry.`,
+    status === 408 || status === 504 ? "timeout" : status >= 500 ? "server" : "response",
+  );
+}
+
+// Caller aborts and timeouts pass through unchanged. Everything else gets a category.
+function transportError(error: unknown, signal: AbortSignal, fallback: ServiceError) {
+  if (signal.aborted) return signal.reason;
+  return error instanceof ServiceError ? error : fallback;
+}
+
+// Never follows redirects (they could forward the API key) and never retries.
+async function request(url: string, options: RequestInit & { signal: AbortSignal }) {
+  let response;
+  try {
+    response = await fetch(url, { ...options, redirect: "error" });
+  } catch (e) {
+    const offline = "Cannot reach the service. Check the address and make sure the server is running.";
+    throw transportError(e, options.signal, new ServiceError(offline, "network"));
+  }
+  if (!response.ok) throw await httpError(response);
   return response;
 }
 
-const ollamaList = z.object({ models: z.array(z.object({ name: z.string().trim().min(1) })) });
-const customList = z.object({ data: z.array(z.object({ id: z.string().trim().min(1) })) });
+async function readJSON(response: Response, signal: AbortSignal): Promise<unknown> {
+  let body;
+  try {
+    body = await response.text();
+  } catch (e) {
+    const message = "The response was interrupted. Retry the request.";
+    throw transportError(e, signal, new ServiceError(message, "interrupted"));
+  }
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new ServiceError("Invalid response. Check the protocol and endpoint.");
+  }
+}
+
+export type ModelInfo = {
+  id: string;
+  name?: string;
+  capability?: "text" | "unsupported" | "unknown";
+  lifecycle?: "active" | "deprecated" | "retired" | "unknown";
+};
+
+const id = z.string().trim().min(1);
+const label = z.string().optional().catch(undefined);
+const cursor = z.string().nullish();
+const ollamaPage = z.object({ models: z.array(z.object({ name: id })) });
+const openaiPage = z.object({
+  data: z.array(z.object({ id })),
+  has_more: z.boolean().optional(),
+  last_id: cursor,
+});
+const anthropicPage = openaiPage.extend({
+  data: z.array(
+    z.object({
+      id,
+      display_name: label,
+      lifecycle: z.enum(["active", "deprecated", "retired"]).optional().catch(undefined),
+    }),
+  ),
+});
+const geminiPage = z.object({
+  // An empty list is omitted from the response.
+  models: z
+    .array(
+      z.object({
+        name: id,
+        displayName: label,
+        supportedGenerationMethods: z.array(z.string()).optional().catch(undefined),
+      }),
+    )
+    .default([]),
+  nextPageToken: cursor,
+});
+
+type Page = { models: ModelInfo[]; next?: [string, string] };
+const badCursor = () =>
+  new ServiceError("The model list is incomplete. Refresh or enter a model ID manually.");
+
+function readPage(kind: Provider["kind"], protocol: Protocol, json: unknown): Page {
+  if (json && typeof json === "object" && "error" in json && json.error)
+    throw new ServiceError("The service returned an error instead of a model list.");
+  if (kind === "Ollama")
+    return {
+      models: ollamaPage
+        .parse(json)
+        .models.map((m) => ({ id: m.name, capability: "unknown", lifecycle: "unknown" })),
+    };
+  if (protocol === "gemini") {
+    const page = geminiPage.parse(json);
+    return {
+      models: page.models.map((m) => ({
+        id: m.name.replace(/^models\//, ""),
+        name: m.displayName,
+        capability: !m.supportedGenerationMethods
+          ? "unknown"
+          : m.supportedGenerationMethods.includes("generateContent")
+            ? "text"
+            : "unsupported",
+        lifecycle: "unknown",
+      })),
+      next: page.nextPageToken ? ["pageToken", page.nextPageToken] : undefined,
+    };
+  }
+  const page: z.infer<typeof anthropicPage> = (protocol === "anthropic" ? anthropicPage : openaiPage).parse(
+    json,
+  );
+  if (page.has_more && !page.last_id) throw badCursor();
+  return {
+    models: page.data.map((m) => ({
+      id: m.id,
+      name: m.display_name,
+      capability: "unknown",
+      lifecycle: m.lifecycle ?? "unknown",
+    })),
+    next: page.has_more ? [protocol === "anthropic" ? "after_id" : "after", page.last_id!] : undefined,
+  };
+}
+
+// Returns the complete list or throws. A partial list is never returned.
+export async function discoverModels(
+  input: Omit<Provider, "model">,
+  signal: AbortSignal,
+): Promise<ModelInfo[]> {
+  const provider = providerSchema.omit({ model: true }).parse(input);
+  const protocol = protocolOf(provider);
+  const ollama = provider.kind === "Ollama";
+  const headers = authHeaders(provider);
+  const url = new URL(ollama ? provider.base.replace(/\/v1$/, "") + "/api/tags" : provider.base + "/models");
+  if (!ollama && protocol === "gemini") url.searchParams.set("pageSize", "1000");
+  if (!ollama && protocol === "anthropic") {
+    url.searchParams.set("limit", "1000");
+    // Retired models are hidden by default. Request them so a saved ID can be reported as retired.
+    if (provider.kind === "Claude")
+      for (const stage of ["active", "deprecated", "retired"]) url.searchParams.append("lifecycle[]", stage);
+  }
+  const found = new Map<string, ModelInfo>();
+  const seen = new Set<string>();
+  for (;;) {
+    const combined = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+    const response = await request(url.href, { headers, signal: combined });
+    const json = await readJSON(response, combined);
+    let page;
+    try {
+      page = readPage(provider.kind, protocol, json);
+    } catch (e) {
+      if (e instanceof ServiceError) throw e;
+      throw new ServiceError("Invalid model list. Check the protocol and endpoint.");
+    }
+    for (const model of page.models) if (!found.has(model.id)) found.set(model.id, model);
+    if (!page.next) return [...found.values()];
+    const [name, value] = page.next;
+    // The page cap stops a server that invents a new cursor forever.
+    if (seen.has(value) || seen.size >= 100) throw badCursor();
+    seen.add(value);
+    url.searchParams.set(name, value);
+  }
+}
 
 export async function listModels(kind: Provider["kind"], address: string, signal: AbortSignal) {
-  const base = normalizeURL(address);
-  const url = kind === "Ollama" ? base.replace(/\/v1$/, "") + "/api/tags" : base + "/models";
-  const response = await request(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]) });
-  const json = await response.json();
-  const ids =
-    kind === "Ollama"
-      ? ollamaList.parse(json).models.map((m) => m.name)
-      : customList.parse(json).data.map((m) => m.id);
-  return [...new Set(ids)];
+  const models = await discoverModels({ kind, base: normalizeURL(address) }, signal);
+  return models.map((model) => model.id);
 }
 
 type Fragment = (value: string) => void;
@@ -53,11 +224,20 @@ export type Generate = (
   update: Fragment,
 ) => Promise<string>;
 
+function nonEmpty(result: string) {
+  if (!result.trim()) throw new ServiceError("The model returned no text. Check the model and retry.");
+  return result;
+}
+
 // Require a terminal event. A clean socket close can still mean a truncated answer.
-export async function readStream(body: ReadableStream<Uint8Array>, update: Fragment) {
+export async function readStream(
+  body: ReadableStream<Uint8Array>,
+  update: Fragment,
+  protocol: Protocol = "chat",
+) {
   let result = "";
   let done = false;
-  let stopped = false;
+  let ok = false;
   const parser = createParser({
     maxBufferSize: 1024 * 1024,
     onError() {
@@ -65,21 +245,11 @@ export async function readStream(body: ReadableStream<Uint8Array>, update: Fragm
     },
     onEvent({ data }) {
       if (done) return;
-      if (data.trim() === "[DONE]") {
-        done = true;
-        return;
-      }
-      const event = JSON.parse(data);
-      if (event?.error || !Array.isArray(event?.choices))
-        throw new ServiceError("The service returned an invalid response.");
-      const choice = event.choices[0];
-      if (!choice) return;
-      if (choice.finish_reason && choice.finish_reason !== "stop")
-        throw new ServiceError("The response ended early. Try a shorter input or another model.");
-      if (choice.finish_reason === "stop") stopped = true;
-      const content = choice.delta?.content;
-      if (typeof content === "string" && content.length) {
-        result += content;
+      const step = streamStep(protocol, data);
+      ok ||= !!step.ok;
+      done = !!step.end;
+      if (step.text) {
+        result += step.text;
         update(result);
       }
     },
@@ -95,31 +265,46 @@ export async function readStream(body: ReadableStream<Uint8Array>, update: Fragm
   } finally {
     await reader.cancel().catch(() => {});
   }
-  if (!done && !stopped)
-    throw new ServiceError("The stream was interrupted. Retry to get a complete answer.");
-  if (!result.trim()) throw new ServiceError("The model returned no text. Check the model and retry.");
-  return result;
+  if (!ok)
+    throw new ServiceError("The stream was interrupted. Retry to get a complete answer.", "interrupted");
+  return nonEmpty(result);
 }
 
 export const generate: Generate = async (input, messages, signal, update) => {
   const provider = providerSchema.parse(input);
-  const response = await request(provider.base + "/chat/completions", {
+  const protocol = protocolOf(provider);
+  const streaming = provider.streaming !== false;
+  const combined = AbortSignal.any([signal, AbortSignal.timeout(120000)]);
+  const response = await request(generationURL(provider), {
     method: "POST",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify({
-      model: provider.model,
-      messages,
-      stream: true,
-      // Keep short transformations responsive on local thinking models.
-      ...(provider.kind === "Ollama" ? { reasoning_effort: "none" } : {}),
-    }),
+    signal: combined,
+    headers: {
+      "Content-Type": "application/json",
+      Accept: streaming ? "text/event-stream" : "application/json",
+      ...authHeaders(provider),
+    },
+    body: JSON.stringify(generationBody(provider, messages)),
   });
-  if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+  const eventStream = !!response.headers.get("content-type")?.includes("text/event-stream");
+  if (eventStream !== streaming || !response.body) {
     await response.body?.cancel();
-    throw new ServiceError("Expected a streaming Chat Completions response. Check the endpoint.");
+    throw new ServiceError(
+      `Expected a ${streaming ? "streaming" : "complete"} response. Check the endpoint and streaming setting.`,
+    );
   }
-  return readStream(response.body, update);
+  if (!streaming) {
+    const result = nonEmpty(completeText(protocol, await readJSON(response, combined)));
+    combined.throwIfAborted();
+    update(result);
+    return result;
+  }
+  try {
+    return await readStream(response.body, update, protocol);
+  } catch (e) {
+    if (e instanceof SyntaxError) throw new ServiceError("Malformed stream. Check the service response.");
+    const message = "The stream was interrupted. Retry to get a complete answer.";
+    throw transportError(e, combined, new ServiceError(message, "interrupted"));
+  }
 };
 
 export function testConnection(provider: Provider, signal: AbortSignal) {
