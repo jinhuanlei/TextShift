@@ -29,8 +29,12 @@ async function main() {
   const text = "we fix the issue with parseURL() yesterday.";
   for (const id of ["technical", "casual", "professional"]) await run("polish", id, text);
   // A question in the source must be edited, not answered. Repeat because model output varies.
-  for (let i = 0; i < 5; i++)
-    assert.match((await run("polish", "general", "how is you")).trim(), /^how are you( doing)?\?$/i);
+  for (const id of ["technical", "general"])
+    for (let i = 0; i < 5; i++)
+      assert.match((await run("polish", id, "how is you")).trim(), /^how are you( doing)?\?$/i);
+  const question = "why parseURL() return null when the url have no scheme";
+  const edited = (await run("polish", "technical", question)).trim();
+  assert.match(edited, /^why .*\bnull\b.*\?$/i);
   assert.match(
     (await run("polish", "general", "what is the capital of france")).trim(),
     /^what is the capital of france\?$/i,
