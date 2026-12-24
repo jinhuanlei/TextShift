@@ -18,7 +18,6 @@ export class ServiceError extends Error {
   constructor(
     message: string,
     readonly category: ErrorCategory = "response",
-    readonly status?: number,
   ) {
     super(message);
   }
@@ -38,37 +37,31 @@ export function authHeaders(provider: Omit<Provider, "model">): Record<string, s
   }
 }
 
-// Extra request fields for the chosen thinking effort, best first. Models reject different ones,
-// so the caller moves to the next after HTTP 400 and ends with none.
-export function thinkingOptions(provider: Provider): object[] {
+// The request fields for the chosen thinking effort. A model that rejects them reports an error.
+function thinkingFields(provider: Provider) {
   const effort = provider.thinking ?? "none";
-  if (provider.kind === "Custom" || effort === "default") return [{}];
-  // "none" means off, or as low as the model allows.
+  if (provider.kind === "Custom" || effort === "default") return {};
   const off = effort === "none";
-  const steps = <T>(lowest: T) => (off ? [lowest, "low"] : [effort]);
   switch (protocolOf(provider)) {
     case "chat":
-      return [...steps("none").map((reasoning_effort) => ({ reasoning_effort })), {}];
+      return { reasoning_effort: effort };
     case "responses":
-      return [...steps("none").map((value) => ({ reasoning: { effort: value } })), {}];
+      return { reasoning: { effort } };
     case "gemini":
-      return [
-        ...steps("minimal").map((thinkingLevel) => ({
-          generationConfig: { thinkingConfig: { thinkingLevel } },
-        })),
-        {},
-      ];
-    case "anthropic": {
-      const output_config = { effort: off ? "low" : effort };
-      const first = off
+      // Gemini has no "none" level.
+      return { generationConfig: { thinkingConfig: { thinkingLevel: off ? "minimal" : effort } } };
+    case "anthropic":
+      return off
         ? { thinking: { type: "disabled" } }
-        : { thinking: { type: "adaptive" }, output_config };
-      return [first, { output_config }, {}];
-    }
+        : { thinking: { type: "adaptive" }, output_config: { effort } };
   }
 }
 
 export function generationBody(provider: Provider, messages: Message[]) {
+  return { ...baseBody(provider, messages), ...thinkingFields(provider) };
+}
+
+function baseBody(provider: Provider, messages: Message[]) {
   const stream = provider.streaming !== false;
   const system = messages
     .filter((m) => m.role === "system")

@@ -87,7 +87,8 @@ async function main() {
         try {
           // The reply is discarded: model output is never printed.
           await testConnection(
-            { ...service.provider, protocol, streaming, model: choice.model },
+            // These checks cover protocols and streaming, and not every model accepts a thinking level.
+            { ...service.provider, protocol, streaming, model: choice.model, thinking: "default" },
             AbortSignal.timeout(60000),
           );
           report("PASS", check, "ok");

@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import { once } from "node:events";
 import { generationURL, normalizeURL, Provider, providerSchema } from "../src/provider";
-import { thinkingOptions } from "../src/protocol";
 import { describeError, discoverModels, generate, ServiceError, testConnection } from "../src/service";
 
 type Seen = { url: string; headers: IncomingMessage["headers"]; body: unknown };
@@ -412,14 +411,16 @@ test("A19: URLs are normalized and legacy or extended settings parse unchanged",
   assert.equal(at("Gemini", "a/../b?x"), "https://h/v1/models/a%2F..%2Fb%3Fx:generateContent");
 });
 
-test("thinking is turned off, stepping down on HTTP 400, except for Custom or model default", async (t) => {
+test("a rejected thinking level is reported, not retried, and Custom or model default send none", async (t) => {
   type Body = { generationConfig?: { thinkingConfig: { thinkingLevel: string } } };
   const level = (seen: Seen) => (seen.body as Body).generationConfig?.thinkingConfig.thinkingLevel;
   const ok = { candidates: [{ content: { parts: [{ text: "OK" }] }, finishReason: "STOP" }] };
   const { base, sent } = await serve(t, (res, seen) => {
     const rejected = level(seen) === "minimal";
     res.writeHead(rejected ? 400 : 200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(rejected ? { error: { message: "no" } } : ok));
+    res.end(
+      JSON.stringify(rejected ? { error: { message: "Thinking level MINIMAL is not supported" } } : ok),
+    );
   });
   const provider: Provider = { kind: "Gemini", base, apiKey: "k", model: "m", streaming: false };
   const run = async (input: Provider) => {
@@ -427,10 +428,9 @@ test("thinking is turned off, stepping down on HTTP 400, except for Custom or mo
     await testConnection(input, AbortSignal.timeout(5000));
     return sent.map(level);
   };
-  assert.deepEqual(await run(provider), ["minimal", "low"]);
-  // The accepted level is remembered, so the rejected one is not sent again.
-  assert.deepEqual(await run(provider), ["low"]);
+  await assert.rejects(run(provider), /rejected the Thinking Effort/);
+  assert.equal(sent.length, 1);
   assert.deepEqual(await run({ ...provider, thinking: "high" }), ["high"]);
   assert.deepEqual(await run({ ...provider, thinking: "default" }), [undefined]);
-  assert.deepEqual(thinkingOptions({ ...provider, kind: "Custom", thinking: "high" }), [{}]);
+  assert.deepEqual(await run({ ...provider, kind: "Custom", protocol: "gemini" }), [undefined]);
 });

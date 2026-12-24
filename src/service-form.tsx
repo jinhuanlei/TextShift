@@ -349,7 +349,7 @@ export function ServiceForm(props: Props) {
         <Form.Dropdown
           id="thinking"
           title="Thinking Effort"
-          info="None turns thinking off, or as low as the model allows. A model that rejects a level uses its default."
+          info="None turns thinking off (Gemini: minimal). If the model rejects a level, pick another or Model Default."
           value={draft.thinking}
           onChange={(value) => {
             const thinking = value as Thinking;

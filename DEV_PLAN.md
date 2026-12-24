@@ -224,7 +224,7 @@ npm run eval -- --model qwen3.5:9b --baseline eval-reports/m3.5-baseline.json
 
 2026-12-24。
 
-- **思考强度**　非自定义服务新增按服务保存的 `Thinking Effort`（默认 `None`）。真实请求核对了 Gemini、OpenAI Responses 与 Chat、Claude 共 11 个型号的 `None`、`Low`、`Medium`、`High`，全部返回成功。不同型号拒绝的参数不同，HTTP 400 时换下一档。
+- **思考强度**　非自定义服务新增按服务保存的 `Thinking Effort`（默认 `None`）。真实请求核对了 Gemini、OpenAI Responses 与 Chat、Claude 共 11 个型号的 `None`、`Low`、`Medium`、`High`，全部返回成功。不同型号拒绝的参数不同（其中一部分当时是换档后才成功）。之后改为不自动换档，模型拒绝时直接报错。
 - **云端复测**　`npm run test:m4`：14 项 PASS、0 项 FAIL、1 项 SKIP（自定义服务未配置）。
 - **质量基准**　改用 `gemini-3.5-flash-lite`，`gpt-5.4-mini` 交叉验证。内置预设把原文放在 `<text>` 标签内并在标签后重申任务。v1 只看简体中文与英文。
 - **改动前**　Gemini 默认集 90 次：13 过、13 败、64 待复核。主要问题是原文里的指令被执行、中英混写被翻译。
