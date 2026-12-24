@@ -40,6 +40,7 @@
     "test:native": "sh native/build.sh --test",
     "check": "npm run typecheck && npm run lint && npm test && npm run test:native && npm run build",
     "test:ollama": "tsx tests/ollama.ts",
+    "test:m4": "tsx tests/m4-live.ts",
     "eval": "tsx evals/cli.ts"
   },
   "dependencies": {
