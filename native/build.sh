@@ -8,12 +8,21 @@ if [ -z "${DEVELOPER_DIR:-}" ] && [ -x /Library/Developer/CommandLineTools/usr/b
 fi
 
 out=assets/read-selection
-if [ -x "$out" ] && [ "$out" -nt native/read-selection.m ] && [ "$out" -nt native/build.sh ]; then
+if [ "${1:-}" != "--test" ] && [ -x "$out" ] && [ "$out" -nt native/read-selection.m ] && [ "$out" -nt native/build.sh ]; then
   exit 0
 fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-xcrun --sdk macosx clang -fobjc-arc -Os -Wall -Wextra -arch arm64 -arch x86_64 \
-  -mmacosx-version-min=12.0 -framework AppKit -framework ApplicationServices \
-  native/read-selection.m -o "$tmp/read-selection"
+compile() {
+  xcrun --sdk macosx clang -fobjc-arc -Os -Wall -Wextra -mmacosx-version-min=12.0 \
+    -framework AppKit -framework ApplicationServices "$@"
+}
+
+if [ "${1:-}" = "--test" ]; then
+  compile tests/selection-native.m -o "$tmp/test-selection"
+  "$tmp/test-selection"
+  exit 0
+fi
+
+compile -arch arm64 -arch x86_64 native/read-selection.m -o "$tmp/read-selection"
 mv "$tmp/read-selection" "$out"

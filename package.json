@@ -37,7 +37,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests",
     "test": "tsx --test tests/*.test.ts",
-    "check": "npm run typecheck && npm run lint && npm test && npm run build",
+    "test:native": "sh native/build.sh --test",
+    "check": "npm run typecheck && npm run lint && npm test && npm run test:native && npm run build",
     "test:ollama": "tsx tests/ollama.ts"
   },
   "dependencies": {
