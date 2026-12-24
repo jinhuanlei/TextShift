@@ -1,0 +1,58 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "textshift",
+  "title": "TextShift",
+  "description": "Translate and polish selected text with your own language model.",
+  "icon": "textshift.png",
+  "author": "leijinhuan",
+  "platforms": [
+    "macOS"
+  ],
+  "categories": [
+    "Productivity"
+  ],
+  "commands": [
+    {
+      "name": "translate",
+      "title": "Translate",
+      "subtitle": "TextShift",
+      "description": "Translate selected or typed text between your preferred languages.",
+      "mode": "view"
+    },
+    {
+      "name": "polish",
+      "title": "Polish",
+      "subtitle": "TextShift",
+      "description": "Refine your writing in its original language.",
+      "mode": "view"
+    }
+  ],
+  "scripts": {
+    "build:selection": "sh native/build.sh",
+    "predev": "npm run build:selection",
+    "prebuild": "npm run build:selection",
+    "bundle": "npm run build:selection && ray bundle -o TextShift.rayext",
+    "dev": "ray develop",
+    "build": "ray build -e dist -o dist",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests",
+    "test": "tsx --test tests/*.test.ts",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build",
+    "test:ollama": "tsx tests/ollama.ts"
+  },
+  "dependencies": {
+    "@raycast/api": "^2.18.1",
+    "eventsource-parser": "^3.1.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "^2.2.0",
+    "@types/node": "^26.6.5",
+    "@types/react": "^19.3.0",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "5.9"
+  },
+  "private": true
+}
