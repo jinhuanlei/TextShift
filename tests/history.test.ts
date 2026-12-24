@@ -4,17 +4,32 @@ import Module from "node:module";
 import { defaults, loadSettings, ollamaURL, settingsSchema } from "../src/config";
 
 const store = new Map<string, string>();
+const secret = "SECRET stored text";
+let failRead = false;
 let failWrite = false;
+let failRemove = "";
+const tick = () => new Promise((resolve) => setImmediate(resolve));
 const LocalStorage = {
-  getItem: async (key: string) => store.get(key),
+  allItems: async () => {
+    await tick();
+    if (failRead) throw new Error(secret);
+    return Object.fromEntries(store);
+  },
   setItem: async (key: string, value: string) => {
-    await new Promise((resolve) => setImmediate(resolve));
-    if (failWrite) throw new Error("disk");
+    await tick();
+    if (failWrite) throw new Error(secret);
     store.set(key, value);
   },
-  removeItem: async (key: string) => store.delete(key),
+  removeItem: async (key: string) => {
+    await tick();
+    if (failRemove && store.get(key)?.includes(failRemove)) throw new Error(secret);
+    store.delete(key);
+  },
 };
-let history: typeof import("../src/history");
+type History = typeof import("../src/history");
+// Two module instances stand in for the Translate and Polish runtimes.
+let history: History;
+let other: History;
 before(async () => {
   const loader = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
   const load = loader._load;
@@ -22,17 +37,31 @@ before(async () => {
     request === "@raycast/api" ? { LocalStorage } : load(request, ...rest);
   try {
     history = await import("../src/history");
+    delete require.cache[require.resolve("../src/history")];
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    other = require("../src/history") as History;
   } finally {
     loader._load = load;
   }
+  assert.notEqual(history.appendHistory, other.appendHistory);
 });
 beforeEach(() => {
   store.clear();
   store.set("textshift.settings", "untouched");
+  store.set("textshift.historyLimit", "untouched");
+  failRead = false;
   failWrite = false;
+  failRemove = "";
 });
 
-const key = "textshift.history";
+const prefix = "textshift.history.";
+const historyKeys = () => [...store.keys()].filter((key) => key.startsWith(prefix));
+const unrelated = () => [store.get("textshift.settings"), store.get("textshift.historyLimit")];
+const safe = (message: RegExp) => (error: Error) => {
+  assert.match(error.message, message);
+  assert.doesNotMatch(error.message + String(error.cause), /SECRET/);
+  return true;
+};
 const entry = (source: string) => ({
   command: "translate" as const,
   source,
@@ -90,34 +119,92 @@ test("Concurrent appends keep every entry, newest first, within the limit", asyn
   assert.deepEqual(await sources(), ["c"]);
 });
 
-test("Only whitelisted fields are stored", async () => {
-  await history.appendHistory({ ...entry("a"), apiKey: "secret", base: ollamaURL } as never, 5);
-  assert.doesNotMatch(store.get(key)!, /secret|apiKey|localhost/);
+test("Overlapping appends from two runtimes keep every entry", async () => {
+  await Promise.all([history.appendHistory(entry("a"), 5), other.appendHistory(entry("b"), 5)]);
+  assert.deepEqual((await sources()).sort(), ["a", "b"]);
 });
 
-test("A failed write is reported and does not block the next one", async () => {
+test("Overlapping appends at the limit keep exactly the newest entries", async () => {
+  await history.appendHistory(entry("old"), 2);
+  await Promise.all([
+    history.appendHistory(entry("a"), 2),
+    other.appendHistory(entry("b"), 2),
+    history.appendHistory(entry("c"), 2),
+  ]);
+  assert.equal(historyKeys().length, 2);
+  const list = await history.listHistory();
+  assert.deepEqual(await other.listHistory(), list);
+  // Runtimes stamp independently, so "b" can tie with "a" or "c".
+  assert.ok(list.some((item) => item.source === "c"));
+  assert.ok(!list.some((item) => item.source === "old"));
+});
+
+test("A deletion is not revived by an overlapping append", async () => {
+  await history.appendHistory(entry("gone"), 5);
+  const [gone] = await history.listHistory();
+  await Promise.all([other.appendHistory(entry("new"), 5), history.deleteHistory(gone!.id)]);
+  assert.deepEqual(await sources(), ["new"]);
+});
+
+test("Only whitelisted fields are stored", async () => {
+  await history.appendHistory({ ...entry("a"), apiKey: "secret", base: ollamaURL } as never, 5);
+  assert.doesNotMatch(store.get(historyKeys()[0]!)!, /secret|apiKey|localhost/);
+  await assert.rejects(
+    history.appendHistory({ ...entry("a"), source: 1 } as never, 5),
+    safe(/Could not save/),
+  );
+});
+
+test("A failed write is reported safely and does not block the next one", async () => {
   failWrite = true;
-  await assert.rejects(history.appendHistory(entry("lost"), 5), /disk/);
+  await assert.rejects(history.appendHistory(entry("lost"), 5), safe(/Could not save/));
   failWrite = false;
   await history.appendHistory(entry("kept"), 5);
   assert.deepEqual(await sources(), ["kept"]);
 });
 
-test("Damaged data is left alone until cleared, and bad records are skipped", async () => {
-  for (const raw of ["broken", "{}"]) {
-    store.set(key, raw);
-    await assert.rejects(history.listHistory(), /damaged/);
-    await assert.rejects(history.appendHistory(entry("a"), 5), /damaged/);
-    await assert.rejects(history.deleteHistory("a"), /damaged/);
-    assert.equal(store.get(key), raw);
-    await history.clearHistory();
-    assert.equal(store.has(key), false);
-  }
-  await history.appendHistory(entry("good"), 5);
-  store.set(key, JSON.stringify([null, { id: "half" }, ...JSON.parse(store.get(key)!)]));
-  const [good] = await history.listHistory();
-  assert.equal(good!.source, "good");
-  await history.deleteHistory(good!.id);
-  assert.deepEqual(await history.listHistory(), []);
-  assert.equal(store.get("textshift.settings"), "untouched");
+test("A read failure deletes nothing and can be retried", async () => {
+  await history.appendHistory(entry("a"), 5);
+  failRead = true;
+  await assert.rejects(history.listHistory(), safe(/Could not read/));
+  await assert.rejects(history.trimHistory(1), safe(/Could not read/));
+  await assert.rejects(history.clearHistory(), safe(/Could not read/));
+  // The entry is written even though the following trim cannot read.
+  await history.appendHistory(entry("b"), 1);
+  assert.equal(historyKeys().length, 2);
+  failRead = false;
+  await history.trimHistory(1);
+  assert.deepEqual(await sources(), ["b"]);
+});
+
+test("A partial removal failure is reported after trying the other entries", async () => {
+  for (const source of ["stuck", "a", "b"]) await history.appendHistory(entry(source), 5);
+  failRemove = "stuck";
+  await assert.rejects(history.trimHistory(1), safe(/Could not trim/));
+  assert.deepEqual(await sources(), ["b", "stuck"]);
+  await assert.rejects(history.clearHistory(), safe(/Could not clear/));
+  assert.deepEqual(await sources(), ["stuck"]);
+  const [stuck] = await history.listHistory();
+  await assert.rejects(history.deleteHistory(stuck!.id), safe(/Could not delete/));
+  failRemove = "";
+  await history.clearHistory();
+  assert.deepEqual(historyKeys(), []);
+  assert.deepEqual(unrelated(), ["untouched", "untouched"]);
+});
+
+test("Damaged records are skipped and left alone until cleared", async () => {
+  store.set(prefix + "broken", "SECRET{");
+  store.set(prefix + "half", JSON.stringify({ id: "half" }));
+  await assert.rejects(history.listHistory(), safe(/damaged/));
+  await history.appendHistory(entry("good"), 1);
+  await history.appendHistory(entry("newer"), 1);
+  assert.deepEqual(await sources(), ["newer"]);
+  // A valid record under a different key could not be deleted by its id, so it is skipped.
+  const copy = store.get(historyKeys().find((key) => store.get(key)!.includes("newer"))!)!;
+  store.set(prefix + "copy", copy);
+  assert.deepEqual(await sources(), ["newer"]);
+  assert.equal(store.get(prefix + "broken"), "SECRET{");
+  await history.clearHistory();
+  assert.deepEqual(historyKeys(), []);
+  assert.deepEqual(unrelated(), ["untouched", "untouched"]);
 });
