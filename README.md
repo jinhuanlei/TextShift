@@ -48,3 +48,40 @@ Open **⌘K → History** (⇧⌘H) to search saved entries, copy a result or th
 - `npm run bundle` builds a local installation archive.
 
 Multiple saved services, cloud credentials, non-streaming mode, and backups are planned for later milestones. See [the development plan](DEV_PLAN.md) for acceptance status.
+
+## Prompt evaluation
+
+A developer tool that runs fixed synthetic cases against local Ollama with the built-in presets and default language settings. It never reads your settings, clipboard or history, and it is not part of `npm run check` or the extension bundle.
+
+```sh
+npm run eval -- --dry-run
+npm run eval -- --model qwen3.5:9b
+npm run eval -- --model qwen3.5:9b --command polish --preset technical --category question --repeat 3
+npm run eval -- --model qwen3.5:9b --out eval-reports/baseline.json
+npm run eval -- --model qwen3.5:9b --baseline eval-reports/baseline.json
+npm run eval -- --model qwen3.5:9b --holdout
+```
+
+- A live run needs `--model`. Without it, the command lists installed models and exits. `--help` and `--dry-run` work offline.
+- Requests run one at a time. A failed request is recorded and the run continues. The exit code is 0 for a completed run, even with failing trials.
+- **Reports** are written only beneath `eval-reports/`, which Git ignores, and are never overwritten. `--compare` is an alias for `--baseline`.
+- **Holdout** cases are skipped unless you pass `--holdout`, which runs only them. Do not use their results to tune prompts.
+
+### Manual review
+
+1. Copy a report, for example to `eval-reports/reviewed.json`.
+2. In the copy, add a `review` key to the matching entry of `trials`, beside `status`. Do not put it inside `item`, where `review` holds the criteria. `verdict` is `"pass"` or `"fail"`, and the value looks like this:
+
+   ```json
+   { "verdict": "fail", "note": "Answers the question instead of editing it." }
+   ```
+
+   `reviewQueue` only lists what still needs a verdict, so do not edit it. Any attempt can be failed, including one that passed the automatic checks. A hard failure cannot be passed, and a failed request cannot be reviewed.
+
+3. Rebuild the summary offline. Without `--out`, this writes a new timestamped report.
+
+```sh
+npm run eval -- --review eval-reports/reviewed.json --out eval-reports/reviewed-summary.json
+```
+
+The new report keeps each `review` next to the unchanged automatic `status`, and the summary combines the two. Add `--baseline PATH` to compare at the same time.
