@@ -16,8 +16,9 @@
 
 Run an end-to-end test before pushing any UI change, new feature, or change to selection, automatic generation, or replacement. Test in Raycast, and also in T3 Code for selection, automatic generation, and replacement. Simulated hosts and unit tests do not count.
 
-1. If the Codex provider is available, you may delegate the test to a Codex Sol model, which uses Codex Computer Use.
-2. Otherwise, use Claude Code’s built-in `computer-use` MCP server if the session has it.
-3. If neither works, ask the user whether to use `osascript` or to troubleshoot the blocked tool. Do not use `osascript` without that approval.
+1. Use `osascript` for any test that depends on the global shortcut. It sends system-wide keys, so Raycast receives them. No approval is needed, but tell the user to stay off the keyboard and mouse first.
+2. Before every keystroke, check that the expected window is in front. Select only test text, never send a message in another app, and restore the clipboard afterwards.
+3. Use Computer Use (Codex Sol or Claude Code’s `computer-use` MCP server) only to check how the interface looks. In testing, shortcut keys sent by Codex Computer Use did not open TextShift.
+4. If `osascript` is blocked, ask the user whether to troubleshoot it.
 
 Do not push until the test passes. If it cannot run, report what remains unverified and let the user decide.
