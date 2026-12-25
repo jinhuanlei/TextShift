@@ -1,9 +1,11 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <os/log.h>
+#import <signal.h>
 #import <unistd.h>
 
-// Never simulate Copy, access the pasteboard, or read the entire field.
+// Accessibility comes first. Only an app that hides its focused control is asked to Copy.
+// Never read the entire field.
 static id attribute(AXUIElementRef element, CFStringRef name) {
     CFTypeRef value = NULL;
     if (AXUIElementCopyAttributeValue(element, name, &value) != kAXErrorSuccess) return nil;
@@ -106,6 +108,84 @@ static NSString *readFocusedSelection(AXUIElementRef app, BOOL allowWindowLookup
     return nil;
 }
 
+// Custom-drawn apps such as Zed report only their window as focused.
+static BOOL hidesFocusedControl(AXUIElementRef app) {
+    id node = elementAttribute(app, kAXFocusedUIElementAttribute);
+    if (!node) return YES;
+    NSString *role = attribute((__bridge AXUIElementRef)node, kAXRoleAttribute);
+    return [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"];
+}
+
+// Matches the plain Command-C shortcut, so it works in every menu language.
+static id enabledCopyItem(AXUIElementRef app) {
+    id bar = elementAttribute(app, kAXMenuBarAttribute);
+    if (!bar) return nil;
+    for (id top in attribute((__bridge AXUIElementRef)bar, kAXChildrenAttribute)) {
+        for (id menu in attribute((__bridge AXUIElementRef)top, kAXChildrenAttribute)) {
+            for (id node in attribute((__bridge AXUIElementRef)menu, kAXChildrenAttribute)) {
+                AXUIElementRef item = (__bridge AXUIElementRef)node;
+                if (![attribute(item, kAXMenuItemCmdCharAttribute) isEqual:@"C"] ||
+                    ![attribute(item, kAXMenuItemCmdModifiersAttribute) isEqual:@0]) continue;
+                return [attribute(item, kAXEnabledAttribute) isEqual:@YES] ? node : nil;
+            }
+        }
+    }
+    return nil;
+}
+
+static NSString *copiedSelection(NSPasteboard *pasteboard) {
+    NSArray *types = pasteboard.types;
+    if ([types containsObject:NSPasteboardTypeFileURL] ||
+        [types containsObject:@"org.nspasteboard.ConcealedType"]) return nil;
+    // Without a selection, Zed copies the whole line and marks it.
+    NSData *metadata = [pasteboard dataForType:@"zed-metadata"] ?: [pasteboard dataForType:@"dev.gpui.metadata"];
+    id parts = metadata ? [NSJSONSerialization JSONObjectWithData:metadata options:0 error:nil] : nil;
+    if ([parts isKindOfClass:NSArray.class]) {
+        for (id part in parts) {
+            if ([part isKindOfClass:NSDictionary.class] && [part[@"is_entire_line"] isEqual:@YES]) return nil;
+        }
+    }
+    return [pasteboard stringForType:NSPasteboardTypeString];
+}
+
+static NSString *selectionByCopy(AXUIElementRef app, NSPasteboard *pasteboard) {
+    id item = enabledCopyItem(app);
+    if (!item) return nil;
+
+    NSMutableArray *saved = [NSMutableArray array];
+    for (NSPasteboardItem *original in pasteboard.pasteboardItems) {
+        NSPasteboardItem *backup = [NSPasteboardItem new];
+        for (NSPasteboardType type in original.types) {
+            NSData *data = [original dataForType:type];
+            // Leave a clipboard that cannot be restored completely untouched.
+            if (!data || ![backup setData:data forType:type]) return nil;
+        }
+        [saved addObject:backup];
+    }
+
+    // The caller stops a slow helper with SIGTERM. Restore the clipboard first.
+    void (*previous)(int) = signal(SIGTERM, SIG_IGN);
+    NSInteger before = pasteboard.changeCount;
+    AXUIElementPerformAction((__bridge AXUIElementRef)item, kAXPressAction);
+    for (int wait = 0; wait < 80 && (pasteboard.changeCount == before ||
+            ![pasteboard stringForType:NSPasteboardTypeString]); ++wait) usleep(5000);
+    NSString *text = nil;
+    if (pasteboard.changeCount != before) {
+        usleep(20000); // The app adds its metadata after the text.
+        NSInteger copied = pasteboard.changeCount;
+        text = copiedSelection(pasteboard);
+        // Keep anything another app or the user copied in the meantime.
+        if (pasteboard.changeCount == copied) {
+            [pasteboard clearContents];
+            if (saved.count && ![pasteboard writeObjects:saved]) {
+                os_log_error(OS_LOG_DEFAULT, "TextShift: clipboard could not be restored");
+            }
+        }
+    }
+    signal(SIGTERM, previous);
+    return text;
+}
+
 static NSRunningApplication *sourceApp(NSString *path) {
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
     NSRunningApplication *front = workspace.frontmostApplication;
@@ -143,6 +223,8 @@ static NSString *readSelection(NSRunningApplication *target) {
                 usleep(40000 * (attempt + 1));
                 text = readFocusedSelection(app, allowWindowLookup, &protectedField);
             }
+        } else if (hidesFocusedControl(app)) {
+            text = selectionByCopy(app, NSPasteboard.generalPasteboard);
         }
     }
     CFRelease(app);
@@ -155,6 +237,10 @@ int main(int argc, const char *argv[]) {
         NSString *path = [NSString stringWithUTF8String:argv[1]].stringByStandardizingPath;
         NSRunningApplication *target = sourceApp(path);
         if (!target || target.processIdentifier <= 0) return 0;
+        // Applies to every element, including the menu items.
+        AXUIElementRef system = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(system, 0.12);
+        CFRelease(system);
         NSString *text = readSelection(target);
         if (text.length && sourceApp(path).processIdentifier == target.processIdentifier) {
             NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];

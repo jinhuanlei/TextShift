@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 
-// Never fall back to a simulated Copy. Some applications beep when no text is selected.
+// The helper asks an app to Copy only if it hides its focused control, and then restores the clipboard.
 export async function readSelectedText(assetsPath: string, appPath: string): Promise<string> {
   const { stdout } = await execute(join(assetsPath, "read-selection"), [appPath], {
     encoding: "utf8",
