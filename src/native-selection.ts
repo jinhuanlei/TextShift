@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 
-// The helper asks an app to Copy only if it hides its focused control, and then restores the clipboard.
+// Electron apps and apps that hide their focused control may be asked to Copy. The clipboard is restored.
 export async function readSelectedText(assetsPath: string, appPath: string): Promise<string> {
   const { stdout } = await execute(join(assetsPath, "read-selection"), [appPath], {
     encoding: "utf8",

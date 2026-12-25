@@ -4,7 +4,7 @@
 #import <signal.h>
 #import <unistd.h>
 
-// Accessibility comes first. Only an app that hides its focused control is asked to Copy.
+// Accessibility comes first. Only Electron apps and apps that hide their focused control are asked to Copy.
 // Never read the entire field.
 static id attribute(AXUIElementRef element, CFStringRef name) {
     CFTypeRef value = NULL;
@@ -49,7 +49,7 @@ static NSString *selectedText(AXUIElementRef element) {
     return stringForRange(element, CFSTR("AXStringForTextMarkerRange"), markers);
 }
 
-// T3 Code can lose its focused element while Raycast is open. Look only at
+// Electron apps report no focused element while Raycast is open. Look only at
 // the window shell, stopping at the document boundary before any page content.
 static id windowDocument(AXUIElementRef app) {
     id window = elementAttribute(app, kAXFocusedWindowAttribute) ?: elementAttribute(app, kAXMainWindowAttribute);
@@ -85,9 +85,9 @@ static id windowDocument(AXUIElementRef app) {
     return document;
 }
 
-static NSString *readFocusedSelection(AXUIElementRef app, BOOL allowWindowLookup, BOOL *protectedField) {
+static NSString *readFocusedSelection(AXUIElementRef app, BOOL *protectedField) {
     id node = elementAttribute(app, kAXFocusedUIElementAttribute);
-    if (!node && allowWindowLookup) node = windowDocument(app);
+    if (!node) node = windowDocument(app);
     // Only follow the focused element's ancestors. Never search unrelated editors.
     for (int depth = 0; node && depth < 24; ++depth) {
         AXUIElementRef element = (__bridge AXUIElementRef)node;
@@ -133,24 +133,49 @@ static id enabledCopyItem(AXUIElementRef app) {
     return nil;
 }
 
-static NSString *copiedSelection(NSPasteboard *pasteboard) {
-    NSArray *types = pasteboard.types;
-    if ([types containsObject:NSPasteboardTypeFileURL] ||
-        [types containsObject:@"org.nspasteboard.ConcealedType"]) return nil;
-    // Without a selection, Zed copies the whole line and marks it.
+static BOOL contains(NSData *data, NSString *text) {
+    NSData *bytes = [text dataUsingEncoding:NSUTF16LittleEndianStringEncoding];
+    return data && [data rangeOfData:bytes options:0 range:NSMakeRange(0, data.length)].location != NSNotFound;
+}
+
+// Editors copy the whole line when nothing is selected. Zed and VS Code say so in their metadata.
+// Returns nil when the app does not say.
+static NSNumber *copiedWholeLine(NSPasteboard *pasteboard) {
     NSData *metadata = [pasteboard dataForType:@"zed-metadata"] ?: [pasteboard dataForType:@"dev.gpui.metadata"];
     id parts = metadata ? [NSJSONSerialization JSONObjectWithData:metadata options:0 error:nil] : nil;
     if ([parts isKindOfClass:NSArray.class]) {
         for (id part in parts) {
-            if ([part isKindOfClass:NSDictionary.class] && [part[@"is_entire_line"] isEqual:@YES]) return nil;
+            if ([part isKindOfClass:NSDictionary.class] && [part[@"is_entire_line"] isEqual:@YES]) return @YES;
         }
+        return @NO;
     }
+    NSData *web = [pasteboard dataForType:@"org.chromium.web-custom-data"];
+    if (contains(web, @"\"isFromEmptySelection\":true")) return @YES;
+    if (contains(web, @"\"isFromEmptySelection\":false")) return @NO;
+    return nil;
+}
+
+static NSString *copiedSelection(NSPasteboard *pasteboard, BOOL reportedEmpty) {
+    NSArray *types = pasteboard.types;
+    if ([types containsObject:NSPasteboardTypeFileURL] ||
+        [types containsObject:@"org.nspasteboard.ConcealedType"]) return nil;
+    // VS Code reports an empty selection even when text is selected, so its metadata decides.
+    // Obsidian copies the line without metadata, so there the reported empty selection decides.
+    NSNumber *wholeLine = copiedWholeLine(pasteboard);
+    if (wholeLine ? wholeLine.boolValue : reportedEmpty) return nil;
     return [pasteboard stringForType:NSPasteboardTypeString];
+}
+
+// Called after no selected text was found, so an answer here means an empty selection.
+static BOOL reportsEmptySelection(AXUIElementRef app) {
+    id document = windowDocument(app);
+    return document && attribute((__bridge AXUIElementRef)document, CFSTR("AXSelectedTextMarkerRange"));
 }
 
 static NSString *selectionByCopy(AXUIElementRef app, NSPasteboard *pasteboard) {
     id item = enabledCopyItem(app);
     if (!item) return nil;
+    BOOL reportedEmpty = reportsEmptySelection(app);
 
     NSMutableArray *saved = [NSMutableArray array];
     for (NSPasteboardItem *original in pasteboard.pasteboardItems) {
@@ -173,7 +198,7 @@ static NSString *selectionByCopy(AXUIElementRef app, NSPasteboard *pasteboard) {
     if (pasteboard.changeCount != before) {
         usleep(20000); // The app adds its metadata after the text.
         NSInteger copied = pasteboard.changeCount;
-        text = copiedSelection(pasteboard);
+        text = copiedSelection(pasteboard, reportedEmpty);
         // Keep anything another app or the user copied in the meantime.
         if (pasteboard.changeCount == copied) {
             [pasteboard clearContents];
@@ -206,13 +231,13 @@ static NSString *readSelection(NSRunningApplication *target) {
     AXUIElementRef app = AXUIElementCreateApplication(target.processIdentifier);
     if (!app) return nil;
     AXUIElementSetMessagingTimeout(app, 0.12);
-    BOOL allowWindowLookup = [target.bundleIdentifier isEqual:@"com.t3tools.t3code"];
     BOOL protectedField = NO;
-    NSString *text = readFocusedSelection(app, allowWindowLookup, &protectedField);
+    NSString *text = readFocusedSelection(app, &protectedField);
     if (!text.length && !protectedField) {
         NSString *framework = [target.bundleURL.path stringByAppendingPathComponent:
             @"Contents/Frameworks/Electron Framework.framework"];
-        if ([NSFileManager.defaultManager fileExistsAtPath:framework]) {
+        BOOL electron = [NSFileManager.defaultManager fileExistsAtPath:framework];
+        if (electron) {
             // Electron can expose only its window until a client requests its accessibility tree.
             CFStringRef mode = CFSTR("AXManualAccessibility");
             if (![attribute(app, mode) isEqual:@YES]) {
@@ -221,9 +246,10 @@ static NSString *readSelection(NSRunningApplication *target) {
             // The renderer publishes the focused editor asynchronously.
             for (int attempt = 0; attempt < 3 && !text.length && !protectedField; ++attempt) {
                 usleep(40000 * (attempt + 1));
-                text = readFocusedSelection(app, allowWindowLookup, &protectedField);
+                text = readFocusedSelection(app, &protectedField);
             }
-        } else if (hidesFocusedControl(app)) {
+        }
+        if (!text.length && !protectedField && (electron || hidesFocusedControl(app))) {
             text = selectionByCopy(app, NSPasteboard.generalPasteboard);
         }
     }

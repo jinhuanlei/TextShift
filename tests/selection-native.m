@@ -113,6 +113,29 @@ static void testCopyFallback(void) {
     };
     assert(!selectionByCopy(app, board));
     assertRestored();
+    // VS Code reports nothing selected either way, so only its metadata counts.
+    void (^putWeb)(NSString *, NSString *) = ^(NSString *text, NSString *json) {
+        put(text, nil);
+        [board setData:[json dataUsingEncoding:NSUTF16LittleEndianStringEncoding]
+               forType:@"org.chromium.web-custom-data"];
+    };
+    documentAttributes = @{@"AXRole": @"AXWebArea", @"AXSelectedTextMarkerRange": @"empty"};
+    windowAttributes = @{@"AXRole": @"AXWindow", @"AXChildren": @[(__bridge id)document]};
+    appAttributes = @{@"AXMainWindow": (__bridge id)window, @"AXMenuBar": (__bridge id)menuBar};
+    onCopy = ^{ putWeb(@"code", @"{\"isFromEmptySelection\":false}"); };
+    assert([selectionByCopy(app, board) isEqual:@"code"]);
+    assertRestored();
+    onCopy = ^{ putWeb(@"line\n", @"{\"isFromEmptySelection\":true}"); };
+    assert(!selectionByCopy(app, board));
+    assertRestored();
+    // Obsidian copies the line without metadata, so its empty selection is believed.
+    onCopy = ^{ put(@"line", nil); };
+    assert(!selectionByCopy(app, board));
+    assertRestored();
+    // Without any answer from the document, the copied text is the only evidence.
+    documentAttributes = @{@"AXRole": @"AXWebArea"};
+    assert([selectionByCopy(app, board) isEqual:@"line"]);
+    assertRestored();
     // An unanswered Copy never returns the old clipboard as a selection.
     onCopy = nil;
     assert(!selectionByCopy(app, board));
@@ -139,51 +162,50 @@ int main(void) {
         appAttributes = @{@"AXFocusedUIElement": (__bridge id)editor};
         BOOL blocked = NO;
         editorAttributes = @{@"AXSelectedText": @" 你好\nWorld "};
-        assert([readFocusedSelection(app, NO, &blocked) isEqual:@" 你好\nWorld "]);
+        assert([readFocusedSelection(app, &blocked) isEqual:@" 你好\nWorld "]);
 
         editorAttributes = @{@"AXSelectedText": @"", @"AXSelectedTextRange": selectionRange(0)};
-        assert(!readFocusedSelection(app, NO, &blocked) && !blocked && rangeReads == 0);
+        assert(!readFocusedSelection(app, &blocked) && !blocked && rangeReads == 0);
         editorAttributes = @{@"AXSelectedText": @"", @"AXSelectedTextRange": selectionRange(4)};
-        assert([readFocusedSelection(app, NO, &blocked) isEqual:@"text"] && rangeReads == 1);
+        assert([readFocusedSelection(app, &blocked) isEqual:@"text"] && rangeReads == 1);
 
         editorAttributes = @{@"AXRole": @"AXGroup", @"AXParent": (__bridge id)document};
         documentAttributes = @{@"AXRole": @"AXWebArea", @"AXSelectedTextMarkerRange": @"markers"};
-        assert([readFocusedSelection(app, NO, &blocked) isEqual:@"text"] && rangeReads == 2);
+        assert([readFocusedSelection(app, &blocked) isEqual:@"text"] && rangeReads == 2);
 
         editorAttributes = @{@"AXSubrole": @"AXSecureTextField", @"AXParent": (__bridge id)document};
-        assert(!readFocusedSelection(app, NO, &blocked) && blocked && rangeReads == 2);
+        assert(!readFocusedSelection(app, &blocked) && blocked && rangeReads == 2);
         blocked = NO;
         editorAttributes = @{@"AXProtectedContent": @YES, @"AXSelectedText": @"protected"};
-        assert(!readFocusedSelection(app, NO, &blocked) && blocked);
+        assert(!readFocusedSelection(app, &blocked) && blocked);
 
-        // Raycast may take focus while the T3 Code document retains its selection.
+        // Raycast may take focus while the document retains its selection.
         blocked = NO;
         appAttributes = @{@"AXMainWindow": (__bridge id)window};
         windowAttributes = @{@"AXRole": @"AXWindow", @"AXChildren": @[(__bridge id)group]};
         groupAttributes = @{@"AXRole": @"AXGroup", @"AXChildren": @[(__bridge id)document]};
-        assert(!readFocusedSelection(app, NO, &blocked));
-        assert([readFocusedSelection(app, YES, &blocked) isEqual:@"text"]);
+        assert([readFocusedSelection(app, &blocked) isEqual:@"text"]);
         documentAttributes = @{@"AXRole": @"AXWebArea", @"AXSelectedText": @""};
-        assert(!readFocusedSelection(app, YES, &blocked));
+        assert(!readFocusedSelection(app, &blocked));
 
         documentAttributes = @{@"AXRole": @"AXWebArea", @"AXSelectedText": @"selected"};
         appAttributes = @{@"AXWindows": @[(__bridge id)window]};
-        assert([readFocusedSelection(app, YES, &blocked) isEqual:@"selected"]);
+        assert([readFocusedSelection(app, &blocked) isEqual:@"selected"]);
         appAttributes = @{@"AXWindows": @[(__bridge id)window, (__bridge id)window]};
-        assert(!readFocusedSelection(app, YES, &blocked));
+        assert(!readFocusedSelection(app, &blocked));
         appAttributes = @{@"AXFocusedWindow": (__bridge id)window};
         groupAttributes = @{@"AXRole": @"AXGroup", @"AXChildren": @[(__bridge id)document, (__bridge id)document]};
-        assert(!readFocusedSelection(app, YES, &blocked));
+        assert(!readFocusedSelection(app, &blocked));
         groupAttributes = @{@"AXRole": @"AXGroup", @"AXChildren": @[(__bridge id)group]};
-        assert(!readFocusedSelection(app, YES, &blocked));
+        assert(!readFocusedSelection(app, &blocked));
 
         // An existing focus always wins, even if the window reports other selected text.
         groupAttributes = @{@"AXRole": @"AXGroup", @"AXChildren": @[(__bridge id)document]};
         appAttributes = @{@"AXFocusedUIElement": (__bridge id)editor, @"AXMainWindow": (__bridge id)window};
-        assert(!readFocusedSelection(app, YES, &blocked) && blocked);
+        assert(!readFocusedSelection(app, &blocked) && blocked);
         blocked = NO;
         editorAttributes = @{@"AXSelectedText": @"editor"};
-        assert([readFocusedSelection(app, YES, &blocked) isEqual:@"editor"]);
+        assert([readFocusedSelection(app, &blocked) isEqual:@"editor"]);
         testCopyFallback();
         CFRelease(group);
         CFRelease(window);
