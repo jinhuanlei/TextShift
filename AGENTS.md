@@ -14,4 +14,10 @@
 
 ## Desktop end-to-end testing
 
-Test changes to selection, automatic generation, or replacement directly in T3 Code and Raycast. Use Codex Computer Use or Claude Code’s built-in `computer-use` MCP server. If blocked, report what remains unverified.
+Run an end-to-end test before pushing any UI change, new feature, or change to selection, automatic generation, or replacement. Test in Raycast, and also in T3 Code for selection, automatic generation, and replacement. Simulated hosts and unit tests do not count.
+
+1. If the Codex provider is available, you may delegate the test to a Codex Sol model, which uses Codex Computer Use.
+2. Otherwise, use Claude Code’s built-in `computer-use` MCP server if the session has it.
+3. If neither works, ask the user whether to use `osascript` or to troubleshoot the blocked tool. Do not use `osascript` without that approval.
+
+Do not push until the test passes. If it cannot run, report what remains unverified and let the user decide.
