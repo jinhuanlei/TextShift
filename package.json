@@ -5,6 +5,7 @@
   "description": "Translate and polish selected text with your own language model.",
   "icon": "textshift.png",
   "author": "leijinhuan",
+  "license": "MIT",
   "platforms": [
     "macOS"
   ],
