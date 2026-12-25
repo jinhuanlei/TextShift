@@ -72,7 +72,7 @@ Open **⌘K → History** (⇧⌘H) to search saved entries, copy a result or th
   - A cloud service without a key, or Custom without a base URL, is skipped. Ollama is always tried on localhost. An empty model field lets the script pick a small one, or skip when it cannot.
 - `npm run bundle` builds a local installation archive.
 
-See [the development plan](DEV_PLAN.md) for acceptance status. Raycast desktop end-to-end testing is still deferred.
+Raycast desktop end-to-end testing is only partly complete.
 
 ## Prompt evaluation
 

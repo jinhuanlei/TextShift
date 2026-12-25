@@ -7,3 +7,5 @@ raycast-env.d.ts
 .env*
 *.rayext
 assets/read-selection
+PRD.md
+DEV_PLAN.md
