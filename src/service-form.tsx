@@ -245,18 +245,23 @@ export function ServiceForm(props: Props) {
         </ActionPanel>
       }
     >
-      <Form.Dropdown
-        id="kind"
-        title="Service"
-        value={draft.kind}
-        onChange={(value) => {
-          if (value !== draft.kind) change(choosePreset(draft, value as Kind));
-        }}
-      >
-        {(Object.keys(presets) as Kind[]).map((kind) => (
-          <Form.Dropdown.Item key={kind} value={kind} title={presets[kind].title} icon={icons[kind]} />
-        ))}
-      </Form.Dropdown>
+      {/* A saved service keeps its type, so choosing another one cannot overwrite it. */}
+      {existing ? (
+        <Form.Description title="Service" text={presets[draft.kind].title} />
+      ) : (
+        <Form.Dropdown
+          id="kind"
+          title="Service"
+          value={draft.kind}
+          onChange={(value) => {
+            if (value !== draft.kind) change(choosePreset(draft, value as Kind));
+          }}
+        >
+          {(Object.keys(presets) as Kind[]).map((kind) => (
+            <Form.Dropdown.Item key={kind} value={kind} title={presets[kind].title} icon={icons[kind]} />
+          ))}
+        </Form.Dropdown>
+      )}
       <Form.TextField
         id="name"
         title="Name"

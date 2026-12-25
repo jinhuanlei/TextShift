@@ -4,14 +4,17 @@ import {
   Action,
   ActionPanel,
   Alert,
+  Color,
   confirmAlert,
   Form,
   Icon,
+  Keyboard,
+  List,
   showToast,
   Toast,
   useNavigation,
 } from "@raycast/api";
-import { useRef, useState } from "react";
+import { ReactNode, useRef, useState } from "react";
 import {
   commandRefSchema,
   deletionImpact,
@@ -118,6 +121,113 @@ export function ServiceEditor({ state, service, repairId, window }: EditorProps)
           : undefined
       }
     />
+  );
+}
+
+// Only what is configured. A pushed view gets no new props, so it re-reads storage itself.
+export function ServiceList({ state: opened, window }: { state: State; window?: WindowInfo }) {
+  const { push, pop } = useNavigation();
+  const [state, setState] = useState(opened);
+  const { services, damaged } = listServices(state);
+
+  async function reload() {
+    const next = await readState();
+    if (next.status === "ready") setState(next.state);
+  }
+  const open = (view: ReactNode) => push(view, () => void reload());
+  const add = () => open(<ServiceEditor state={state} window={window} />);
+  const remove = (id: string) =>
+    open(<DeleteService state={state} serviceId={id} window={window} onDone={pop} onCancel={pop} />);
+
+  const addAction = (
+    <Action title="Add Service" icon={Icon.Plus} shortcut={Keyboard.Shortcut.Common.New} onAction={add} />
+  );
+
+  return (
+    <List navigationTitle="Configured Services" searchBarPlaceholder="Search services…">
+      <List.Section title="Configured">
+        {services.map((service) => (
+          <List.Item
+            key={service.id}
+            id={service.id}
+            icon={Icon.Network}
+            title={service.name}
+            subtitle={service.model}
+            accessories={[
+              ...(state.global === service.id ? [{ tag: "Default" }] : []),
+              ...(state.tests[service.id]?.[service.model]?.status === "failed"
+                ? [{ tag: { value: "Test failed", color: Color.Red } }]
+                : []),
+            ]}
+            actions={
+              <ActionPanel>
+                <Action
+                  title="Edit Service"
+                  icon={Icon.Pencil}
+                  onAction={() => open(<ServiceEditor state={state} service={service} window={window} />)}
+                />
+                <Action
+                  title="Set as Global Default"
+                  icon={Icon.Star}
+                  onAction={() =>
+                    void setDefaultService(service.id).then(reload, (error) =>
+                      fail("Could not set the default", error),
+                    )
+                  }
+                />
+                {addAction}
+                <Action
+                  title="Delete Service"
+                  icon={Icon.Trash}
+                  style={Action.Style.Destructive}
+                  shortcut={Keyboard.Shortcut.Common.Remove}
+                  onAction={() => remove(service.id)}
+                />
+              </ActionPanel>
+            }
+          />
+        ))}
+        {damaged.map((record, index) => (
+          <List.Item
+            key={record.id ?? index}
+            id={record.id ?? `damaged-${index}`}
+            icon={{ source: Icon.Warning, tintColor: Color.Red }}
+            title={record.name ?? "Unnamed service"}
+            subtitle={record.id ? "Damaged: repair or delete" : "Damaged: import a backup to replace it"}
+            actions={
+              <ActionPanel>
+                {record.id && (
+                  <>
+                    <Action
+                      title="Repair Service"
+                      icon={Icon.Hammer}
+                      onAction={() =>
+                        open(<ServiceEditor state={state} repairId={record.id} window={window} />)
+                      }
+                    />
+                    <Action
+                      title="Delete Service"
+                      icon={Icon.Trash}
+                      style={Action.Style.Destructive}
+                      onAction={() => remove(record.id!)}
+                    />
+                  </>
+                )}
+                {addAction}
+              </ActionPanel>
+            }
+          />
+        ))}
+      </List.Section>
+      <List.Section title="New">
+        <List.Item
+          id="add"
+          title="Add Service…"
+          icon={Icon.Plus}
+          actions={<ActionPanel>{addAction}</ActionPanel>}
+        />
+      </List.Section>
+    </List>
   );
 }
 

@@ -11,21 +11,13 @@ import { FormTest, reopenMessage, serviceInput, testResult, windowOutcome } from
 import {
   CommandForm,
   commandNames,
-  DeleteService,
-  fail,
   GlobalDefaultForm,
   PreferencesForm,
   safeMessage,
   ServiceEditor,
+  ServiceList,
 } from "./settings-views";
-import {
-  openCommand,
-  readState,
-  saveFirstService,
-  savePresets,
-  saveService,
-  setDefaultService,
-} from "./storage";
+import { openCommand, readState, saveFirstService, savePresets, saveService } from "./storage";
 
 type Props = {
   // Left out by the TextShift Settings command, which has no window to report back to.
@@ -179,8 +171,6 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
     );
     const lost = existing && windowOutcome(state, existing).status === "lost";
     const add = () => open(<ServiceEditor state={state} window={window} />);
-    const remove = (id: string) =>
-      open(<DeleteService state={state} serviceId={id} window={window} onDone={pop} onCancel={pop} />);
 
     const common = (
       <ActionPanel.Section>
@@ -237,78 +227,25 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
           </List.Section>
         )}
         <List.Section title="Services">
-          {services.map((service) => (
-            <List.Item
-              key={service.id}
-              id={service.id}
-              icon={Icon.Network}
-              title={service.name}
-              subtitle={service.model}
-              accessories={[
-                ...(state.global === service.id ? [{ tag: "Default" }] : []),
-                ...(state.tests[service.id]?.[service.model]?.status === "failed"
-                  ? [{ tag: { value: "Test failed", color: Color.Red } }]
-                  : []),
-              ]}
-              actions={
-                <ActionPanel>
-                  <Action
-                    title="Edit Service"
-                    icon={Icon.Pencil}
-                    onAction={() => open(<ServiceEditor state={state} service={service} window={window} />)}
-                  />
-                  <Action
-                    title="Set as Global Default"
-                    icon={Icon.Star}
-                    onAction={() =>
-                      void setDefaultService(service.id).then(reload, (error) =>
-                        fail("Could not set the default", error),
-                      )
-                    }
-                  />
-                  <Action
-                    title="Delete Service"
-                    icon={Icon.Trash}
-                    style={Action.Style.Destructive}
-                    shortcut={Keyboard.Shortcut.Common.Remove}
-                    onAction={() => remove(service.id)}
-                  />
-                  {common}
-                </ActionPanel>
-              }
-            />
-          ))}
-          {damaged.map((record, index) => (
-            <List.Item
-              key={record.id ?? index}
-              id={record.id ?? `damaged-${index}`}
-              icon={{ source: Icon.Warning, tintColor: Color.Red }}
-              title={record.name ?? "Unnamed service"}
-              subtitle={record.id ? "Damaged: repair or delete" : "Damaged: import a backup to replace it"}
-              actions={
-                <ActionPanel>
-                  {record.id && (
-                    <>
-                      <Action
-                        title="Repair Service"
-                        icon={Icon.Hammer}
-                        onAction={() =>
-                          open(<ServiceEditor state={state} repairId={record.id} window={window} />)
-                        }
-                      />
-                      <Action
-                        title="Delete Service"
-                        icon={Icon.Trash}
-                        style={Action.Style.Destructive}
-                        onAction={() => remove(record.id!)}
-                      />
-                    </>
-                  )}
-                  {common}
-                </ActionPanel>
-              }
-            />
-          ))}
+          <List.Item
+            id="services"
+            title="Configured Services"
+            icon={Icon.Network}
+            accessories={[
+              ...(damaged.length ? [{ tag: { value: `${damaged.length} damaged`, color: Color.Red } }] : []),
+              { text: `${services.length} configured` },
+            ]}
+            actions={
+              <ActionPanel>
+                <Action
+                  title="Show Configured Services"
+                  icon={Icon.Network}
+                  onAction={() => open(<ServiceList state={state} window={window} />)}
+                />
+                {common}
+              </ActionPanel>
+            }
+          />
         </List.Section>
         <List.Section title="Defaults">
           {setting(

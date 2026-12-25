@@ -18,7 +18,7 @@ npm run dev
 5. Choose a preset in the top-right dropdown. Each command remembers its own selection. Changing a preset reruns the last submitted text only if you have not edited it.
 6. When the result is ready, press **Enter** to replace the selected text in the original app or **⌘Enter** to copy the result. For manual input or edits that differ from the original selection, **Enter** copies the result. Both commands check the app and the selected text again before pasting. Keep the original field selected. Identical text in two fields of the same app cannot be distinguished. If verification fails, press **⌘Enter** to copy instead.
 
-Run **TextShift Settings** from Raycast to manage services, defaults, presets, preferences, and backups in one list. It is also in **⌘K** (⇧⌘,) inside either command, where presets stay under **Manage Presets** (⇧⌘P). Turning off **Auto-load selected text** skips selection reads. Translation defaults to Simplified Chinese and English.
+Run **TextShift Settings** from Raycast to manage services, defaults, presets, preferences, and backups. **Configured Services** lists what you have set up, where you add, edit, or delete services. A saved service keeps its type: add another service to use a different one. It is also in **⌘K** (⇧⌘,) inside either command, where presets stay under **Manage Presets** (⇧⌘P). Turning off **Auto-load selected text** skips selection reads. Translation defaults to Simplified Chinese and English.
 
 ## Install, update, and roll back
 
