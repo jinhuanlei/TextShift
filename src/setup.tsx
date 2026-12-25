@@ -3,6 +3,8 @@ import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { listServices, resolve, State, StateResult } from "./accounts";
 import { BackupView } from "./backup-view";
 import { Command, defaults, Provider, Settings } from "./config";
+import { PresetManager } from "./preset-manager";
+import { activePreset } from "./presets";
 import { ServiceError } from "./service";
 import { ServiceForm } from "./service-form";
 import { FormTest, reopenMessage, serviceInput, testResult, windowOutcome } from "./settings-model";
@@ -16,19 +18,39 @@ import {
   safeMessage,
   ServiceEditor,
 } from "./settings-views";
-import { openCommand, readState, saveFirstService, saveService, setDefaultService } from "./storage";
+import {
+  openCommand,
+  readState,
+  saveFirstService,
+  savePresets,
+  saveService,
+  setDefaultService,
+} from "./storage";
 
 type Props = {
-  command: Command;
+  // Left out by the TextShift Settings command, which has no window to report back to.
+  command?: Command;
   existing?: Settings;
-  onSave: (settings: Settings) => void;
+  onSave?: (settings: Settings) => void;
   onCancel: () => void;
-  onInvalidate: (message: string) => void;
+  onInvalidate?: (message: string) => void;
   wasRunning?: boolean;
 };
 
 const restoredMessage = "Settings restored. Reopen the command to use them.";
 const unreadMessage = "Settings could not be read. Reopen the command to continue.";
+const commands = ["translate", "polish"] as const;
+
+function SavedPresets({ command, state }: { command: Command; state: State }) {
+  const [saved, setSaved] = useState(state);
+  return (
+    <PresetManager
+      command={command}
+      settings={{ ...saved.preferences, presets: saved.presets }}
+      save={async (change) => setSaved(await savePresets(command, change))}
+    />
+  );
+}
 
 export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRunning }: Props) {
   const { push, pop } = useNavigation();
@@ -39,7 +61,7 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
   const initial = useRef<boolean | undefined>(undefined);
   // Set once the window has been told the result, so late reloads do nothing.
   const closed = useRef(false);
-  const window = existing ? { command, settings: existing, wasRunning } : undefined;
+  const window = command && existing ? { command, settings: existing, wasRunning } : undefined;
 
   const reload = useCallback(async () => {
     const next = await readState();
@@ -58,21 +80,22 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
     closed.current = true;
     const latest = await readState();
     if (latest.status !== "ready") {
-      if (existing) onInvalidate(unreadMessage);
+      if (existing) onInvalidate?.(unreadMessage);
       else onCancel();
     } else if (existing) {
       const outcome = windowOutcome(latest.state, existing);
-      if (outcome.status === "lost") onInvalidate(reopenMessage);
-      else if (outcome.status === "changed") onSave(outcome.settings);
+      if (outcome.status === "lost") onInvalidate?.(reopenMessage);
+      else if (outcome.status === "changed") onSave?.(outcome.settings);
       else onCancel();
-    } else if (resolve(latest.state, command).status === "ready") onInvalidate(reopenMessage);
+    } else if (command && resolve(latest.state, command).status === "ready") onInvalidate?.(reopenMessage);
     else onCancel();
   }
 
   function restore() {
+    if (!command) return void reload();
     closed.current = true;
     setRestored(true);
-    onInvalidate(restoredMessage);
+    onInvalidate?.(restoredMessage);
   }
 
   const importBackup = () =>
@@ -97,11 +120,11 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
     } catch (error) {
       throw new ServiceError(safeMessage(error));
     }
-    if (initial.current) {
+    if (initial.current && command) {
       const opened = await openCommand(command);
       if (opened.status === "ready") {
         closed.current = true;
-        onSave(opened.settings);
+        onSave?.(opened.settings);
         return;
       }
     }
@@ -151,7 +174,9 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
 
   function manage(state: State) {
     const { services, damaged } = listServices(state);
-    const resolved = resolve(state, command);
+    const waiting = (command ? [command] : commands).filter(
+      (name) => resolve(state, name).status !== "ready",
+    );
     const lost = existing && windowOutcome(state, existing).status === "lost";
     const add = () => open(<ServiceEditor state={state} window={window} />);
     const remove = (id: string) =>
@@ -170,7 +195,7 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
       </ActionPanel.Section>
     );
 
-    const setting = (title: string, value: string, icon: Icon, view: ReactNode) => (
+    const setting = (title: string, value: string, icon: Icon, view: ReactNode, verb = "Change") => (
       <List.Item
         key={title}
         id={title}
@@ -179,7 +204,7 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
         accessories={[{ text: value }]}
         actions={
           <ActionPanel>
-            <Action title={`Change ${title}`} icon={icon} onAction={() => open(view)} />
+            <Action title={`${verb} ${title}`} icon={icon} onAction={() => open(view)} />
             {common}
           </ActionPanel>
         }
@@ -196,7 +221,7 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
 
     return (
       <List navigationTitle="TextShift Settings" searchBarPlaceholder="Search settings…">
-        {(lost || resolved.status !== "ready") && (
+        {(lost || waiting.length > 0) && (
           <List.Section title="Attention">
             <List.Item
               id="attention"
@@ -204,7 +229,7 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
               title={
                 lost
                   ? "This window's service changed or was removed"
-                  : `${commandNames[command]} needs a service`
+                  : `${waiting.map((name) => commandNames[name]).join(" and ")} ${waiting.length > 1 ? "need" : "needs"} a service`
               }
               subtitle={lost ? "Close settings and reopen the command" : "Assign one below"}
               actions={<ActionPanel>{common}</ActionPanel>}
@@ -292,7 +317,7 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
             Icon.Star,
             <GlobalDefaultForm state={state} />,
           )}
-          {(["translate", "polish"] as const).map((name) =>
+          {commands.map((name) =>
             setting(
               `${commandNames[name]} Service`,
               assignment(name),
@@ -301,6 +326,20 @@ export function Setup({ command, existing, onSave, onCancel, onInvalidate, wasRu
             ),
           )}
         </List.Section>
+        {/* A command window has its own preset list (⇧⌘P), which also switches the window. */}
+        {!command && (
+          <List.Section title="Presets">
+            {commands.map((name) =>
+              setting(
+                `${commandNames[name]} Presets`,
+                activePreset(state.presets[name]).name,
+                Icon.TextDocument,
+                <SavedPresets command={name} state={state} />,
+                "Manage",
+              ),
+            )}
+          </List.Section>
+        )}
         <List.Section title="General">
           {setting(
             "Preferences",

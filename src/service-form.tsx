@@ -17,6 +17,7 @@ import {
   Draft,
   editKey,
   endpointPreview,
+  freeName,
   initialDraft,
   Kind,
   nameError,
@@ -55,7 +56,7 @@ const icons: Record<Kind, Icon> = {
 
 export function ServiceForm(props: Props) {
   const { existing, names = [], onSave, onCancel, onImport, onDelete, onMakeDefault, initialTest } = props;
-  const [draft, setDraft] = useState(() => initialDraft(existing, names));
+  const [draft, setDraft] = useState(() => initialDraft(existing));
   const [check, setCheck] = useState<TestState>(initialTest ?? { status: "untested" });
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState("");
@@ -97,6 +98,11 @@ export function ServiceForm(props: Props) {
   const models = withUnsupported(found.models, draft.model, nonText);
   const discovery = { ...found, models, ...(blocked ? { blocked } : {}) };
   const usable = !model || selectableModel(model, models);
+  // What an empty Name saves as. The service's own name is free for it to take again.
+  const fallback = freeName(
+    draft.kind,
+    names.filter((name) => name !== existing?.name),
+  );
 
   useEffect(() => {
     if (!selection) return checker.forget();
@@ -166,7 +172,7 @@ export function ServiceForm(props: Props) {
         const marked = withUnsupported(found.models, provider.model, true);
         return setError(buildProvider(draft, existing, marked).error ?? "");
       }
-      await onSave(provider, check);
+      await onSave({ ...provider, name: draft.name.trim() || fallback }, check);
     } catch (e) {
       setError(
         e instanceof ServiceError ? e.message : "Could not save. Your input is still here. Try again.",
@@ -177,8 +183,8 @@ export function ServiceForm(props: Props) {
   }
 
   const preset = presets[draft.kind];
-  const serviceName = draft.name.trim() || preset.title;
-  const duplicate = draft.name.trim() ? nameError(draft, names, existing) : undefined;
+  const serviceName = draft.name.trim() || fallback;
+  const duplicate = nameError(draft, names, existing);
   const status = testing
     ? "Waiting for the model…"
     : check.status === "success"
@@ -244,7 +250,7 @@ export function ServiceForm(props: Props) {
         title="Service"
         value={draft.kind}
         onChange={(value) => {
-          if (value !== draft.kind) change(choosePreset(draft, value as Kind, names));
+          if (value !== draft.kind) change(choosePreset(draft, value as Kind));
         }}
       >
         {(Object.keys(presets) as Kind[]).map((kind) => (
@@ -254,6 +260,7 @@ export function ServiceForm(props: Props) {
       <Form.TextField
         id="name"
         title="Name"
+        placeholder={fallback}
         value={draft.name}
         onChange={(name) => {
           if (name === draft.name) return;
@@ -261,7 +268,7 @@ export function ServiceForm(props: Props) {
           edits.current++;
           setError("");
           // The name is not part of the request, so the test result stays.
-          setDraft({ ...draft, name, named: true });
+          setDraft({ ...draft, name });
         }}
       />
       {duplicate && <Form.Description title="Duplicate Name" text={duplicate} />}

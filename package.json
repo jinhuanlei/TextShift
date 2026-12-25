@@ -25,6 +25,13 @@
       "subtitle": "TextShift",
       "description": "Refine your writing in its original language.",
       "mode": "view"
+    },
+    {
+      "name": "settings",
+      "title": "TextShift Settings",
+      "subtitle": "TextShift",
+      "description": "Manage services, defaults, presets, preferences, and backups.",
+      "mode": "view"
     }
   ],
   "scripts": {

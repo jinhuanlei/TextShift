@@ -169,7 +169,7 @@ export async function runJobs(
   const trials: Trial[] = [];
   // Sequential on purpose: parallel requests would distort local latency.
   for (const { item, preset, source, target, iteration } of jobs) {
-    const request = messages(item.command, { ...defaults, provider }, item.input, { source, target }, preset);
+    const request = messages(item.command, defaults, item.input, { source, target }, preset);
     let output = "";
     let status: Trial["status"];
     let reasons: string[];

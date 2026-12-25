@@ -231,6 +231,10 @@ export async function clearFailedTest(provider: Provider) {
   return windowSettings(state, provider);
 }
 
+// Presets edited outside a command window have no bound service to check.
+export const savePresets = (command: Command, edit: (library: Library) => Library) =>
+  change((state) => updatePresets(state, command, edit));
+
 export async function updateLibrary(
   provider: Provider,
   command: Command,

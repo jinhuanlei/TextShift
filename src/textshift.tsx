@@ -52,6 +52,24 @@ type Screen =
 const openSession = (command: Command, settings: Settings, source: string) =>
   new Session(command, settings, source, checkedGeneration, onCompletion);
 
+function WindowPresets({ session, select }: { session: Session; select: (id: string) => void }) {
+  // Subscribe to settings only, so streamed fragments do not rerender this list.
+  const settings = useSyncExternalStore(session.subscribe, () => session.snapshot().settings);
+  const { command } = session;
+  return (
+    <PresetManager
+      command={command}
+      settings={settings}
+      languages={session.snapshot().languages}
+      select={select}
+      save={async (change) => {
+        const saved = await updateLibrary(settings.provider, command, change);
+        session.applyLibrary(saved.presets[command]);
+      }}
+    />
+  );
+}
+
 export function TextShift({ command }: { command: Command }) {
   const [screen, setScreen] = useState<Screen>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -461,7 +479,7 @@ function Workspace({ session, selection }: { session: Session; selection: Select
           title="Manage Presets"
           icon={Icon.PencilSquare}
           shortcut={{ modifiers: ["cmd", "shift"], key: "p" }}
-          onAction={() => push(<PresetManager session={session} select={selectPreset} />)}
+          onAction={() => push(<WindowPresets session={session} select={selectPreset} />)}
         />
       )}
       <Action

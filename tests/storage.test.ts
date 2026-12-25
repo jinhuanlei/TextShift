@@ -366,3 +366,12 @@ test("A24: an edited backup restores into an empty store with keys, keyless serv
   assert.equal((await storage.readPreferences()).historyLimit, 7);
   assert.ok(!JSON.stringify(backup).includes("history."));
 });
+
+test("presets can be saved without a command window", async () => {
+  stored = JSON.stringify(settings);
+
+  const state = await storage.savePresets("polish", (library) => ({ ...library, selected: "concise" }));
+
+  assert.equal(state.presets.polish.selected, "concise");
+  assert.equal(JSON.parse(stored!).presets.polish.selected, "concise");
+});

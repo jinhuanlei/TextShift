@@ -10,6 +10,7 @@ import {
   duplicateName,
   editKey,
   endpointPreview,
+  freeName,
   initialDraft,
   nameError,
   needsKeyConfirmation,
@@ -40,7 +41,8 @@ test("A new service starts as unauthenticated Ollama with streaming on", () => {
   assert.equal(provider?.apiKey, undefined);
   assert.equal(provider?.streaming, true);
   assert.equal(provider?.id, undefined);
-  assert.equal(initialDraft(undefined, ["ollama"]).name, "Ollama 2");
+  assert.equal(initialDraft().name, "");
+  assert.equal(freeName("Ollama", ["ollama"]), "Ollama 2");
 });
 
 test("A key is never used on another host without confirmation", () => {
@@ -58,7 +60,7 @@ test("A key is never used on another host without confirmation", () => {
 });
 
 test("Changing the provider drops the key and model", () => {
-  const draft = choosePreset(initialDraft(stored), "OpenAI", []);
+  const draft = choosePreset(initialDraft(stored), "OpenAI");
   assert.deepEqual([draft.apiKey, draft.model, draft.protocol, draft.name], ["", "", "responses", "Work"]);
   assert.ok(connectionBlock(draft));
 });
@@ -79,7 +81,7 @@ test("Model IDs with spaces and unsafe addresses are rejected", () => {
 test("Duplicate names block saving, except the service's own", () => {
   assert.equal(duplicateName(" work ", ["Work"], stored), false);
   assert.equal(duplicateName("home", ["Work", "Home"], stored), true);
-  assert.ok(nameError({ ...initialDraft(stored), name: " " }, []));
+  assert.equal(nameError({ ...initialDraft(stored), name: " " }, []), undefined);
 });
 
 test("The preview does not repeat a pasted operation path", () => {
@@ -147,4 +149,10 @@ test("A capability check is shared per selection, aborted on change, and retried
   await checker.check({ ...provider, model: "b", apiKey: "other" });
   checker.check({ ...provider, model: "b", apiKey: "other" });
   assert.equal(calls.length, 4);
+});
+
+test("A saved default name is dropped with its provider, a typed name stays", () => {
+  const saved = { ...stored, name: "Ollama 2" };
+  assert.equal(choosePreset(initialDraft(saved), "Gemini").name, "");
+  assert.equal(choosePreset(initialDraft(stored), "Gemini").name, "Work");
 });

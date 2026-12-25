@@ -12,7 +12,8 @@ import {
   Toast,
   useNavigation,
 } from "@raycast/api";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Command, Settings } from "./config";
 import {
   builtins,
   Library,
@@ -25,18 +26,24 @@ import {
   templateError,
   variables,
 } from "./presets";
-import { messages, usesLanguage } from "./prompts";
-import { Session } from "./session";
-import { updateLibrary } from "./storage";
+import { Languages, messages, usesLanguage } from "./prompts";
+import { commandNames } from "./settings-views";
 
 type Change = (library: Library) => Library;
 
-export function PresetManager({ session, select }: { session: Session; select: (id: string) => void }) {
+type Props = {
+  command: Command;
+  settings: Pick<Settings, "primary" | "secondary" | "presets">;
+  languages?: Languages;
+  save: (change: Change) => Promise<void>;
+  // A command window switches its own preset. Without one, the choice is only saved.
+  select?: (id: string) => void;
+};
+
+export function PresetManager({ command, settings, languages, save, select }: Props) {
   const { push, pop } = useNavigation();
-  // Subscribe to settings only, so streamed fragments do not rerender this list.
-  const settings = useSyncExternalStore(session.subscribe, () => session.snapshot().settings);
-  const command = session.command;
-  const { items, selected } = settings.presets[command];
+  const library = settings.presets[command];
+  const { items, selected } = library;
   const originals = builtins[command];
   const missing = originals.filter((p) => !items.some((item) => item.id === p.id));
   const saving = useRef(false);
@@ -45,8 +52,7 @@ export function PresetManager({ session, select }: { session: Session; select: (
     if (saving.current) return false;
     saving.current = true;
     try {
-      const saved = await updateLibrary(settings.provider, command, change);
-      session.applyLibrary(saved.presets[command]);
+      await save(change);
       return true;
     } catch {
       await showToast({
@@ -63,7 +69,9 @@ export function PresetManager({ session, select }: { session: Session; select: (
   function edit(initial: Preset) {
     push(
       <PresetEditor
-        session={session}
+        command={command}
+        settings={settings}
+        languages={languages}
         initial={initial}
         save={(preset) => commit((library) => savePreset(library, preset))}
       />,
@@ -74,11 +82,17 @@ export function PresetManager({ session, select }: { session: Session; select: (
     if (
       await confirmAlert({
         title: `Delete “${item.name}”?`,
-        message: item.id === selected ? "This command will return to General and wait for Enter." : undefined,
+        message: item.id === selected ? `${commandNames[command]} will return to General.` : undefined,
         primaryAction: { title: "Delete", style: Alert.ActionStyle.Destructive },
       })
     )
       await commit((library) => removePreset(library, item.id));
+  }
+
+  async function use(id: string) {
+    if (select) select(id);
+    else if (!(await commit((library) => ({ ...library, selected: id })))) return;
+    pop();
   }
 
   async function restore(original: Preset, reset = false) {
@@ -91,7 +105,7 @@ export function PresetManager({ session, select }: { session: Session; select: (
       }))
     )
       return;
-    const error = nameError(session.library, original);
+    const error = nameError(library, original);
     if (error) {
       await showToast({
         style: Toast.Style.Failure,
@@ -135,10 +149,7 @@ export function PresetManager({ session, select }: { session: Session; select: (
                     title="Use Preset"
                     icon={Icon.CheckCircle}
                     shortcut={{ modifiers: ["cmd"], key: "return" }}
-                    onAction={() => {
-                      select(item.id);
-                      pop();
-                    }}
+                    onAction={() => use(item.id)}
                   />
                 )}
                 {create}
@@ -186,15 +197,19 @@ function codeBlock(text: string) {
   return `${fence}\n${text}\n${fence}`;
 }
 
-type EditorProps = { session: Session; initial: Preset; save: (item: Preset) => Promise<boolean> };
+type EditorProps = Pick<Props, "command" | "settings" | "languages"> & {
+  initial: Preset;
+  save: (item: Preset) => Promise<boolean>;
+};
 
-function PresetEditor({ session, initial, save }: EditorProps) {
+function PresetEditor({ command, settings, languages, initial, save }: EditorProps) {
   const { push, pop } = useNavigation();
   const [preset, setPreset] = useState(initial);
   const [sample, setSample] = useState("We fixed the issue in parseURL() yesterday.");
   const [validate, setValidate] = useState(false);
   const [busy, setBusy] = useState(false);
-  const editing = session.library.items.some((p) => p.id === initial.id);
+  const library = settings.presets[command];
+  const editing = library.items.some((p) => p.id === initial.id);
   const system = useRef<Form.TextArea>(null);
   const user = useRef<Form.TextArea>(null);
   const mounted = useRef(true);
@@ -204,15 +219,14 @@ function PresetEditor({ session, initial, save }: EditorProps) {
       mounted.current = false;
     };
   }, []);
-  const nameIssue = nameError(session.library, preset);
+  const nameIssue = nameError(library, preset);
   const systemIssue = templateError(preset.system);
   const userIssue = templateError(preset.user, true);
 
   function preview() {
     setValidate(true);
     if (systemIssue || userIssue) return;
-    const { settings, languages } = session.snapshot();
-    const [instructions, input] = messages(session.command, settings, sample, languages, preset);
+    const [instructions, input] = messages(command, settings, sample, languages, preset);
     push(
       <Detail
         navigationTitle="Local Prompt Preview"
@@ -295,7 +309,7 @@ function PresetEditor({ session, initial, save }: EditorProps) {
         error={validate ? userIssue : undefined}
         onChange={(user) => setPreset((p) => ({ ...p, user }))}
       />
-      {session.command === "translate" && !usesLanguage(preset, "target") && (
+      {command === "translate" && !usesLanguage(preset, "target") && (
         <Form.Description text="This preset sets its own target. Add {{targetLanguage}} or {{targetLanguageCode}} to enable the target picker." />
       )}
       <Form.TextArea id="sample" title="Sample Input" value={sample} onChange={setSample} />

@@ -63,9 +63,8 @@ export function protocolChoices(kind: Kind, current: Protocol) {
 
 export type Draft = {
   kind: Kind;
+  /** Empty follows the provider: saving fills in `freeName`. */
   name: string;
-  /** The name follows the provider until the user edits it. */
-  named: boolean;
   base: string;
   protocol: Protocol;
   useKey: boolean;
@@ -94,19 +93,22 @@ export function duplicateName(name: string, names: string[], existing?: Provider
   return names.some((other) => sameName(other, name));
 }
 
-function freeName(kind: Kind, names: string[]) {
+export function freeName(kind: Kind, names: string[]) {
   const { title } = presets[kind];
   let name = title;
   for (let n = 2; duplicateName(name, names); n++) name = `${title} ${n}`;
   return name;
 }
 
-function blank(kind: Kind, names: string[]): Draft {
+// A saved default such as "Ollama 2" is dropped when the provider changes.
+const isDefaultName = (name: string) =>
+  Object.values(presets).some(({ title }) => new RegExp(`^${title}( \\d+)?$`).test(name));
+
+function blank(kind: Kind): Draft {
   const { base, protocols, auth } = presets[kind];
   return {
     kind,
-    name: freeName(kind, names),
-    named: false,
+    name: "",
     base,
     protocol: protocolOf({ kind, protocol: protocols.length === 1 ? protocols[0] : undefined }),
     useKey: auth === "required" || kind === "Custom",
@@ -117,13 +119,12 @@ function blank(kind: Kind, names: string[]): Draft {
   };
 }
 
-export function initialDraft(existing?: Provider, names: string[] = []): Draft {
-  if (!existing) return blank("Ollama", names);
+export function initialDraft(existing?: Provider): Draft {
+  if (!existing) return blank("Ollama");
   const { kind, base, apiKey = "", model, name } = existing;
   return {
     kind,
-    name: name ?? freeName(kind, names),
-    named: !!name,
+    name: name ?? "",
     base,
     protocol: protocolOf(existing),
     useKey: presets[kind].auth === "required" || !!apiKey,
@@ -136,10 +137,10 @@ export function initialDraft(existing?: Provider, names: string[] = []): Draft {
 }
 
 /** Another provider starts from its preset. The previous key and model never carry over. */
-export function choosePreset(draft: Draft, kind: Kind, names: string[]): Draft {
-  const next = blank(kind, names);
+export function choosePreset(draft: Draft, kind: Kind): Draft {
+  const next = blank(kind);
   const { streaming, thinking } = draft;
-  return { ...next, streaming, thinking, ...(draft.named ? { name: draft.name, named: true } : {}) };
+  return { ...next, streaming, thinking, name: isDefaultName(draft.name) ? "" : draft.name };
 }
 
 export function editKey(draft: Draft, apiKey: string): Draft {
@@ -247,7 +248,6 @@ export function createCapabilityCheck(run: (provider: Provider, signal: AbortSig
 }
 
 export function nameError(draft: Draft, names: string[], existing?: Provider) {
-  if (!draft.name.trim()) return "Enter a name for this service.";
   if (duplicateName(draft.name, names, existing))
     return "Another service already uses this name. Choose a different name to save.";
   return undefined;

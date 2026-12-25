@@ -33,7 +33,7 @@ export function directionLabel(settings: Settings, { source, target }: Languages
 
 export function messages(
   command: Command,
-  settings: Settings,
+  settings: Pick<Settings, "primary" | "secondary" | "presets">,
   text: string,
   languages: Languages = automatic,
   preset = activePreset(settings.presets[command]),
