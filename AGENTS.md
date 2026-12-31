@@ -12,6 +12,14 @@
 - Create a local Git commit for each completed change. Verify the staged diff before committing and check the working tree afterward.
 - Describe only the change in the commit message. Do not include attribution trailers.
 
+## Git workflow
+
+This is a solo project. Do not open pull requests or push feature branches.
+
+- Local branches and worktrees are allowed and encouraged, especially for parallel tasks. Small changes may be committed directly to `main`.
+- Ship only when the user asks. In the main checkout, on `main`: `git pull --ff-only`, `git merge --squash <branch>`, run the project's checks, commit, `git push`.
+- After the push succeeds, remove the worktree and delete the branch with `git branch -D <branch>` (`-d` refuses squash-merged branches). Check first that the branch has no commits or uncommitted files that were left out.
+
 ## Desktop end-to-end testing
 
 Run an end-to-end test before pushing any UI change, new feature, or change to selection, automatic generation, or replacement. Test in Raycast, and also in T3 Code for selection, automatic generation, and replacement. Simulated hosts and unit tests do not count.
